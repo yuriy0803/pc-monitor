@@ -169,6 +169,7 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   showNetDown: true,
   showNetUp: true,
   showDriveNames: true,
+  showDriveTemps: true,
 
   theme: COLOR_THEMES[0],
 };
@@ -368,6 +369,7 @@ show_net_ip=${config.showNetIp ? 1 : 0}
 show_net_down=${config.showNetDown ? 1 : 0}
 show_net_up=${config.showNetUp ? 1 : 0}
 show_drive_names=${config.showDriveNames ? 1 : 0}
+show_drive_temps=${config.showDriveTemps ? 1 : 0}
 hidden_drives=${config.drives.filter((d) => d.enabled === false).map((d) => d.label.replace(/\\+$/, '')).join(',')}
 card_radius=${config.cardRadius}
 border_width=${config.borderWidth}

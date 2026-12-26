@@ -1494,8 +1494,18 @@ export function SensorPanel({ config, telemetry, isFullscreen = false, onExitFul
                               style={{ color: theme.textMuted, fontSize: `${ultraCompact ? 11 : compact ? 12 : 14}px` }}
                             >
                               <span className="truncate">{config.showDriveNames ? drive.totalLabel : ''}</span>
-                              <span className="whitespace-nowrap shrink-0">
-                                {freeStr}{!compact && drive.tempC ? ` · ${drive.tempC}°C` : ''}
+                              <span className="whitespace-nowrap shrink-0 flex items-center gap-2 tabular-nums">
+                                <span>{freeStr}</span>
+                                {config.showDriveTemps && drive.tempC && drive.tempC > 0 ? (
+                                  <span
+                                    style={{
+                                      color: getSemanticColor(drive.tempC, 45, 55, theme.barGood, theme.barWarn, theme.barCrit),
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    {Math.round(drive.tempC)}°C
+                                  </span>
+                                ) : null}
                               </span>
                             </div>
                           )}

@@ -118,6 +118,7 @@ export interface MonitorConfig {
   showNetDown: boolean;
   showNetUp: boolean;
   showDriveNames: boolean;
+  showDriveTemps: boolean;
 
   theme: ColorTheme;
 }

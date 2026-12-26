@@ -235,6 +235,7 @@ struct MonitorConfig {
     bool showNetDown = ${config.showNetDown ? 'true' : 'false'};
     bool showNetUp = ${config.showNetUp ? 'true' : 'false'};
     bool showDriveNames = ${config.showDriveNames ? 'true' : 'false'};
+    bool showDriveTemps = ${config.showDriveTemps ? 'true' : 'false'};
     std::wstring hiddenDrives = L"${escapeCppWide(config.drives.filter((d) => d.enabled === false).map((d) => d.label.replace(/\\+$/, '')).join(','))}";
 
     float cardRadius = ${config.cardRadius.toFixed(1)}f;
@@ -415,6 +416,7 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "show_net_down") cfg.showNetDown = (val == "1" || val == "true");
                 else if (key == "show_net_up") cfg.showNetUp = (val == "1" || val == "true");
                 else if (key == "show_drive_names") cfg.showDriveNames = (val == "1" || val == "true");
+                else if (key == "show_drive_temps") cfg.showDriveTemps = (val == "1" || val == "true");
                 else if (key == "hidden_drives") cfg.hiddenDrives = Utf8ToWide(val);
                 else if (key == "card_radius") cfg.cardRadius = std::stof(val);
                 else if (key == "border_width") cfg.borderWidth = std::stof(val);
@@ -533,6 +535,7 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "show_net_down=" << (cfg.showNetDown ? 1 : 0) << "\\n";
     file << "show_net_up=" << (cfg.showNetUp ? 1 : 0) << "\\n";
     file << "show_drive_names=" << (cfg.showDriveNames ? 1 : 0) << "\\n";
+    file << "show_drive_temps=" << (cfg.showDriveTemps ? 1 : 0) << "\\n";
     file << "hidden_drives=" << WideToUtf8(cfg.hiddenDrives) << "\\n";
     file << "card_radius=" << cfg.cardRadius << "\\n";
     file << "border_width=" << cfg.borderWidth << "\\n";
@@ -601,8 +604,11 @@ struct DriveMetric {
     std::wstring label;
     std::wstring volumeName;
     std::wstring totalText;
+    std::wstring modelName;
+    int diskNumber = -1;
     float usedPct = 0.0f;
     float freeGb = 0.0f;
+    float tempC = 0.0f;
 };
 
 struct TelemetrySnapshot {
@@ -764,6 +770,7 @@ private:
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <windows.h>
+#include <winioctl.h>
 #include <objbase.h>
 #include <pdh.h>
 #include <pdhmsg.h>
@@ -775,6 +782,7 @@ private:
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1068,6 +1076,12 @@ namespace {
         try { outVal = std::stof(num); return true; } catch (...) { return false; }
     }
 
+    struct LhmDriveTemp {
+        std::string name;
+        float tempC = 0.0f;
+        bool preferred = false;
+    };
+
     struct LhmFlags {
         bool foundTemp = false;
         bool foundVramUsed = false;
@@ -1082,6 +1096,7 @@ namespace {
         float gpuFanRpm = 0.0f;
         float gpuFanPct = 0.0f;
         float fps = 0.0f;
+        std::vector<LhmDriveTemp> driveTemps;
     };
 
     float ToMegabytes(float v, const std::string& vl) {
@@ -1090,14 +1105,146 @@ namespace {
         return v;
     }
 
-    void ApplyLhmTree(const LhmNode& node, const std::string& deviceCtx, const std::string& groupCtx, TelemetrySnapshot& out, LhmFlags& flags) {
+    std::string WideToLowerAscii(const std::wstring& s) {
+        std::string out;
+        out.reserve(s.size());
+        for (wchar_t ch : s) {
+            if (ch < 128) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+            else out.push_back(' ');
+        }
+        return out;
+    }
+
+    float QueryTemperatureByProperty(HANDLE hDevice, STORAGE_PROPERTY_ID propId) {
+        STORAGE_PROPERTY_QUERY query{};
+        query.PropertyId = propId;
+        query.QueryType = PropertyStandardQuery;
+        BYTE buf[1024] = {};
+        DWORD bytesReturned = 0;
+        if (!DeviceIoControl(
+                hDevice,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                &query,
+                sizeof(query),
+                buf,
+                sizeof(buf),
+                &bytesReturned,
+                nullptr)) {
+            return 0.0f;
+        }
+        if (bytesReturned < sizeof(STORAGE_TEMPERATURE_DATA_DESCRIPTOR)) return 0.0f;
+        const auto* desc = reinterpret_cast<const STORAGE_TEMPERATURE_DATA_DESCRIPTOR*>(buf);
+        if (desc->InfoCount == 0) return 0.0f;
+        for (WORD i = 0; i < desc->InfoCount; ++i) {
+            size_t off = offsetof(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, TemperatureInfo) +
+                         static_cast<size_t>(i) * sizeof(STORAGE_TEMPERATURE_INFO);
+            if (off + sizeof(STORAGE_TEMPERATURE_INFO) > bytesReturned) break;
+            SHORT t = desc->TemperatureInfo[i].Temperature;
+            if (t >= 1 && t <= 110) {
+                return static_cast<float>(t);
+            }
+        }
+        return 0.0f;
+    }
+
+    std::wstring QueryDeviceModelString(HANDLE hDevice) {
+        STORAGE_PROPERTY_QUERY query{};
+        query.PropertyId = StorageDeviceProperty;
+        query.QueryType = PropertyStandardQuery;
+        BYTE buf[1024] = {};
+        DWORD bytesReturned = 0;
+        if (!DeviceIoControl(
+                hDevice,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                &query,
+                sizeof(query),
+                buf,
+                sizeof(buf),
+                &bytesReturned,
+                nullptr)) {
+            return L"";
+        }
+        if (bytesReturned < sizeof(STORAGE_DEVICE_DESCRIPTOR)) return L"";
+        const auto* desc = reinterpret_cast<const STORAGE_DEVICE_DESCRIPTOR*>(buf);
+        std::string model;
+        if (desc->VendorIdOffset > 0 && desc->VendorIdOffset < bytesReturned) {
+            const char* v = reinterpret_cast<const char*>(buf + desc->VendorIdOffset);
+            size_t maxLen = bytesReturned - desc->VendorIdOffset;
+            size_t len = strnlen(v, maxLen);
+            model.assign(v, len);
+        }
+        if (desc->ProductIdOffset > 0 && desc->ProductIdOffset < bytesReturned) {
+            const char* p = reinterpret_cast<const char*>(buf + desc->ProductIdOffset);
+            size_t maxLen = bytesReturned - desc->ProductIdOffset;
+            size_t len = strnlen(p, maxLen);
+            if (!model.empty() && len > 0) model.push_back(' ');
+            model.append(p, len);
+        }
+        std::wstring w;
+        for (char c : model) {
+            if (c >= 32 && c < 127) w.push_back(static_cast<wchar_t>(c));
+        }
+        return TrimWide(w);
+    }
+
+    void QueryDriveTempAndModel(const std::wstring& rootPath, float& outTempC, std::wstring& outModel, int& outDiskNum) {
+        outTempC = 0.0f;
+        outModel.clear();
+        outDiskNum = -1;
+        if (rootPath.empty()) return;
+        wchar_t ch = static_cast<wchar_t>(std::towupper(rootPath[0]));
+        if (ch < L'A' || ch > L'Z') return;
+
+        wchar_t volPath[16] = {};
+        swprintf_s(volPath, L"\\\\\\\\.\\\\%c:", ch);
+
+        HANDLE hVol = CreateFileW(volPath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hVol != INVALID_HANDLE_VALUE) {
+            outTempC = QueryTemperatureByProperty(hVol, StorageDeviceTemperatureProperty);
+            if (outTempC < 1.0f) outTempC = QueryTemperatureByProperty(hVol, StorageAdapterTemperatureProperty);
+
+            BYTE extBuf[512] = {};
+            DWORD extRet = 0;
+            if (DeviceIoControl(hVol, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, nullptr, 0, extBuf, sizeof(extBuf), &extRet, nullptr) &&
+                extRet >= sizeof(VOLUME_DISK_EXTENTS)) {
+                const auto* ext = reinterpret_cast<const VOLUME_DISK_EXTENTS*>(extBuf);
+                if (ext->NumberOfDiskExtents >= 1) {
+                    outDiskNum = static_cast<int>(ext->Extents[0].DiskNumber);
+                }
+            }
+            CloseHandle(hVol);
+        }
+
+        if (outDiskNum >= 0) {
+            wchar_t physPath[32] = {};
+            swprintf_s(physPath, L"\\\\\\\\.\\\\PhysicalDrive%lu", static_cast<unsigned long>(outDiskNum));
+            HANDLE hPhys = CreateFileW(physPath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (hPhys == INVALID_HANDLE_VALUE) {
+                hPhys = CreateFileW(physPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            }
+            if (hPhys != INVALID_HANDLE_VALUE) {
+                if (outTempC < 1.0f) outTempC = QueryTemperatureByProperty(hPhys, StorageDeviceTemperatureProperty);
+                if (outTempC < 1.0f) outTempC = QueryTemperatureByProperty(hPhys, StorageAdapterTemperatureProperty);
+                outModel = QueryDeviceModelString(hPhys);
+                CloseHandle(hPhys);
+            }
+        }
+    }
+
+    void ApplyLhmTree(const LhmNode& node, const std::string& deviceCtx, const std::string& devNameCtx, const std::string& groupCtx, TelemetrySnapshot& out, LhmFlags& flags) {
         std::string dev = deviceCtx;
+        std::string devName = devNameCtx;
         std::string grp = groupCtx;
         std::string tl = ToLowerAscii(node.text);
         std::string img = ToLowerAscii(node.imageUrl);
 
-        if (img.find("cpu") != std::string::npos) {
+        if (img.find("hdd") != std::string::npos || img.find("ssd") != std::string::npos ||
+            img.find("nvme") != std::string::npos || img.find("storage") != std::string::npos) {
+            dev = "hdd";
+            devName = tl;
+        } else if (img.find("cpu") != std::string::npos) {
             dev = "cpu";
+            devName = tl;
         } else if (img.find("ati") != std::string::npos || img.find("amd") != std::string::npos ||
                    img.find("nvidia") != std::string::npos || img.find("intel") != std::string::npos ||
                    img.find("gpu") != std::string::npos) {
@@ -1107,9 +1254,11 @@ namespace {
                 tl.find("gpu") != std::string::npos || tl.find("amd") != std::string::npos ||
                 tl.find("nvidia") != std::string::npos) {
                 dev = "gpu";
+                devName = tl;
             }
         } else if (img.find("mainboard") != std::string::npos) {
             dev = "mb";
+            devName = tl;
         }
 
         if (tl == "temperatures" || tl == "temperaturen") grp = "temperatures";
@@ -1189,6 +1338,26 @@ namespace {
                     } else if (isRpm && out.cpuFanRpm <= 0.0f && (tl.find("cpu") != std::string::npos || tl == "fan #1")) {
                         out.cpuFanRpm = v;
                     }
+                } else if (dev == "hdd") {
+                    if (isTemp && v >= 1.0f && v <= 110.0f &&
+                        tl.find("warning") == std::string::npos && tl.find("critical") == std::string::npos &&
+                        tl.find("threshold") == std::string::npos) {
+                        bool isPreferred = (tl == "temperature" || tl.find("composite") != std::string::npos || tl == "temperature #1" || tl == "temperatur");
+                        bool updated = false;
+                        for (auto& dt : flags.driveTemps) {
+                            if (dt.name == devName) {
+                                if (!dt.preferred || isPreferred) {
+                                    dt.tempC = v;
+                                    dt.preferred = dt.preferred || isPreferred;
+                                }
+                                updated = true;
+                                break;
+                            }
+                        }
+                        if (!updated) {
+                            flags.driveTemps.push_back({ devName, v, isPreferred });
+                        }
+                    }
                 }
                 if (vl.find("fps") != std::string::npos || tl.find("framerate") != std::string::npos || tl.find("frame rate") != std::string::npos || tl == "fps") {
                     if (v > 0.0f && v < 2000.0f) {
@@ -1200,7 +1369,7 @@ namespace {
         }
 
         for (const auto& ch : node.children) {
-            ApplyLhmTree(ch, dev, grp, out, flags);
+            ApplyLhmTree(ch, dev, devName, grp, out, flags);
         }
     }
 }
@@ -1847,6 +2016,7 @@ void TelemetryCollector::SampleDrives(const MonitorConfig& cfg, std::vector<Driv
                 m.usedPct = static_cast<float>((used / static_cast<double>(totalBytes.QuadPart)) * 100.0);
                 m.freeGb = static_cast<float>(availBytes.QuadPart / (1024.0 * 1024.0 * 1024.0));
             }
+            QueryDriveTempAndModel(queryPath, m.tempC, m.modelName, m.diskNumber);
             outDrives.push_back(m);
         }
         return;
@@ -1879,6 +2049,7 @@ void TelemetryCollector::SampleDrives(const MonitorConfig& cfg, std::vector<Driv
             double used = static_cast<double>(totalBytes.QuadPart - freeBytes.QuadPart);
             m.usedPct = static_cast<float>((used / static_cast<double>(totalBytes.QuadPart)) * 100.0);
             m.freeGb = static_cast<float>(availBytes.QuadPart / (1024.0 * 1024.0 * 1024.0));
+            QueryDriveTempAndModel(root, m.tempC, m.modelName, m.diskNumber);
             outDrives.push_back(m);
         }
     }
@@ -2063,7 +2234,7 @@ bool TelemetryCollector::TryQueryLibreHardwareMonitor(const MonitorConfig& cfg, 
 
     LhmNode root = ParseLhmObject(body, pos);
     LhmFlags flags;
-    ApplyLhmTree(root, "", "", out, flags);
+    ApplyLhmTree(root, "", "", "", out, flags);
     if (flags.foundTemp) out.hasLiveTempSensor = true;
     if (flags.foundVramTotal && flags.vramTotalMb > 256.0f) {
         out.gpuVramTotalMb = flags.vramTotalMb;
@@ -2086,10 +2257,39 @@ bool TelemetryCollector::TryQueryLibreHardwareMonitor(const MonitorConfig& cfg, 
             out.gpuFanRpm = (flags.gpuFanPct / 100.0f) * cfg.gpuMaxFanRpm;
         }
     }
+    if (!flags.driveTemps.empty() && !out.drives.empty()) {
+        for (size_t i = 0; i < out.drives.size(); ++i) {
+            auto& d = out.drives[i];
+            std::string mdl = WideToLowerAscii(d.modelName);
+            std::string vol = WideToLowerAscii(d.volumeName);
+            bool matched = false;
+            if (!mdl.empty()) {
+                for (const auto& dt : flags.driveTemps) {
+                    if (dt.name.find(mdl) != std::string::npos || mdl.find(dt.name) != std::string::npos) {
+                        d.tempC = dt.tempC;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched && vol.size() >= 3) {
+                for (const auto& dt : flags.driveTemps) {
+                    if (dt.name.find(vol) != std::string::npos) {
+                        d.tempC = dt.tempC;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched && d.tempC < 1.0f && flags.driveTemps.size() == out.drives.size()) {
+                d.tempC = flags.driveTemps[i].tempC;
+            }
+        }
+    }
     if (flags.foundFps && flags.fps > 0.0f) {
         outFps = flags.fps;
     }
-    return flags.foundTemp || flags.foundVramUsed || flags.foundGpuFanRpm || flags.foundGpuFanPct || flags.foundFps;
+    return flags.foundTemp || flags.foundVramUsed || flags.foundGpuFanRpm || flags.foundGpuFanPct || flags.foundFps || !flags.driveTemps.empty();
 }
 
 void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out) {
@@ -3245,10 +3445,18 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
                     DrawTextStr(buf, D2D1::RectF(lx + colW - 56, ly, lx + colW, ly + 20), fmtSmallRight_, cfg.textPrimary);
                     if (isEnhanced && stepY >= 34.0f) {
                         std::wstring subLeft = cfg.showDriveNames ? d->totalText : L"";
-                        DrawTextStr(subLeft, D2D1::RectF(lx + 58, ly + 19, lx + colW - 104, ly + 34), fmtTiny_, cfg.textMuted);
+                        bool showTmp = cfg.showDriveTemps && d->tempC >= 1.0f;
                         if (d->freeGb >= 1000.0f) swprintf_s(buf, L"%.2f TB frei", d->freeGb / 1024.0f);
                         else swprintf_s(buf, L"%.0f GB frei", d->freeGb);
-                        DrawTextStr(buf, D2D1::RectF(lx + colW - 130, ly + 19, lx + colW - 60, ly + 34), fmtTinyRight_, cfg.textMuted);
+                        if (showTmp) {
+                            DrawTextStr(subLeft, D2D1::RectF(lx + 58, ly + 19, lx + colW - 196, ly + 34), fmtTiny_, cfg.textMuted);
+                            DrawTextStr(buf, D2D1::RectF(lx + colW - 192, ly + 19, lx + colW - 104, ly + 34), fmtTinyRight_, cfg.textMuted);
+                            swprintf_s(buf, L"%d°C", static_cast<int>(std::round(d->tempC)));
+                            DrawTextStr(buf, D2D1::RectF(lx + colW - 102, ly + 19, lx + colW - 60, ly + 34), fmtTinyRight_, GetSemanticColor(cfg, d->tempC, 45.0f, 55.0f));
+                        } else {
+                            DrawTextStr(subLeft, D2D1::RectF(lx + 58, ly + 19, lx + colW - 134, ly + 34), fmtTiny_, cfg.textMuted);
+                            DrawTextStr(buf, D2D1::RectF(lx + colW - 130, ly + 19, lx + colW - 60, ly + 34), fmtTinyRight_, cfg.textMuted);
+                        }
                     }
                 }
             } else {
@@ -3278,10 +3486,19 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
 
                     if (isEnhanced) {
                         std::wstring leftInfo = cfg.showDriveNames ? d->totalText : L"";
-                        DrawTextStr(leftInfo, D2D1::RectF(barX0, y + barH + 4, (barX0 + barX1) * 0.58f, y + barH + 21), fmtTiny_, cfg.textMuted);
+                        bool showTmp = cfg.showDriveTemps && d->tempC >= 1.0f;
                         if (d->freeGb >= 1000.0f) swprintf_s(buf, L"%.2f TB frei", d->freeGb / 1024.0f);
                         else swprintf_s(buf, L"%.0f GB frei", d->freeGb);
-                        DrawTextStr(buf, D2D1::RectF((barX0 + barX1) * 0.45f, y + barH + 4, barX1, y + barH + 21), fmtTinyRight_, cfg.textMuted);
+                        if (showTmp) {
+                            const float tempW = 50.0f;
+                            DrawTextStr(leftInfo, D2D1::RectF(barX0, y + barH + 4, (barX0 + barX1) * 0.54f, y + barH + 21), fmtTiny_, cfg.textMuted);
+                            DrawTextStr(buf, D2D1::RectF((barX0 + barX1) * 0.42f, y + barH + 4, barX1 - tempW - 10.0f, y + barH + 21), fmtTinyRight_, cfg.textMuted);
+                            swprintf_s(buf, L"%d°C", static_cast<int>(std::round(d->tempC)));
+                            DrawTextStr(buf, D2D1::RectF(barX1 - tempW, y + barH + 4, barX1, y + barH + 21), fmtTinyRight_, GetSemanticColor(cfg, d->tempC, 45.0f, 55.0f));
+                        } else {
+                            DrawTextStr(leftInfo, D2D1::RectF(barX0, y + barH + 4, (barX0 + barX1) * 0.58f, y + barH + 21), fmtTiny_, cfg.textMuted);
+                            DrawTextStr(buf, D2D1::RectF((barX0 + barX1) * 0.45f, y + barH + 4, barX1, y + barH + 21), fmtTinyRight_, cfg.textMuted);
+                        }
                     }
                 }
             }
@@ -3425,6 +3642,7 @@ namespace {
     constexpr int IDC_S_NETUP = 2129;
     constexpr int IDC_S_NETSPARK = 2130;
     constexpr int IDC_S_DRIVENAMES = 2131;
+    constexpr int IDC_S_DRIVETEMPS = 2132;
     constexpr int IDC_DRIVE_BASE = 2200; // Bis zu 16 erkannte Laufwerke
 
     constexpr int IDC_SAVE = 2050;
@@ -3721,7 +3939,8 @@ namespace {
 
                 // Erkannte Festplatten dynamisch als Checkboxen!
                 MakeCtrl(dlg, L"BUTTON", L"Erkannte Festplatten (einzeln auswählbar)", BS_GROUPBOX, rx, ry, 340, 134, 0);
-                addChk(L"Laufwerksnamen anzeigen (HHD/SSD/NVME)", IDC_S_DRIVENAMES, rx + 14, ry + 20, 310, g_cfg.showDriveNames);
+                addChk(L"Namen (HHD/SSD/NVME)", IDC_S_DRIVENAMES, rx + 14, ry + 20, 210, g_cfg.showDriveNames);
+                addChk(L"Temp (°C)", IDC_S_DRIVETEMPS, rx + 232, ry + 20, 96, g_cfg.showDriveTemps);
                 for (size_t i = 0; i < g_snapshot.drives.size() && i < 8; ++i) {
                     const auto& d = g_snapshot.drives[i];
                     std::wstring cap = d.label;
@@ -3818,6 +4037,7 @@ namespace {
                     g_cfg.showNetUp = isChk(IDC_S_NETDOWN);
                     g_cfg.showNetSparkline = isChk(IDC_S_NETSPARK);
                     g_cfg.showDriveNames = isChk(IDC_S_DRIVENAMES);
+                    g_cfg.showDriveTemps = isChk(IDC_S_DRIVETEMPS);
 
                     std::wstring hidden;
                     for (size_t i = 0; i < g_snapshot.drives.size() && i < 8; ++i) {

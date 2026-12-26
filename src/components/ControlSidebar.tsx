@@ -110,6 +110,7 @@ export function ControlSidebar({
       showNetUp: on,
       showNetSparkline: on,
       showDriveNames: on,
+      showDriveTemps: on,
       drives: config.drives.map((d) => ({ ...d, enabled: true })),
     });
   };
@@ -433,6 +434,7 @@ export function ControlSidebar({
               onToggle={(v) => update('showStorageCard', v)}
             >
               <ToggleRow label="Namen (HHD/SSD/NVME)" checked={config.showDriveNames} onChange={(v) => update('showDriveNames', v)} />
+              <ToggleRow label="Temperatur (°C)" checked={config.showDriveTemps} onChange={(v) => update('showDriveTemps', v)} />
               <div className="pt-1 space-y-1 border-t border-zinc-800/70">
                 {config.drives.map((drive, idx) => (
                   <ToggleRow
