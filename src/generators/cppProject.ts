@@ -67,6 +67,7 @@ target_link_libraries(PCMonitorStudio PRIVATE
     d2d1
     dwrite
     dwmapi
+    windowscodecs
     comdlg32
     pdh
     dxgi
@@ -120,7 +121,7 @@ if %ERRORLEVEL%==0 (
     g++ -std=c++17 -O2 -mwindows -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 ^
         src/main.cpp src/telemetry.cpp src/renderer.cpp src/settings_ui.cpp ^
         -o build/PCMonitorStudio.exe ^
-        -ld2d1 -ldwrite -ldwmapi -lcomdlg32 -lpdh -ldxgi -liphlpapi -lws2_32 -lole32 -lwinhttp -lwinmm -luser32 -lgdi32 -ladvapi32 -lshell32 -loleaut32
+        -ld2d1 -ldwrite -ldwmapi -lwindowscodecs -lcomdlg32 -lpdh -ldxgi -liphlpapi -lws2_32 -lole32 -lwinhttp -lwinmm -luser32 -lgdi32 -ladvapi32 -lshell32 -loleaut32
     if %ERRORLEVEL% neq 0 goto :error
     copy /Y config.ini build\\config.ini >nul
     echo.
@@ -244,12 +245,17 @@ struct MonitorConfig {
     bool showTempSparkline = ${config.showTempSparkline ? 'true' : 'false'};
     bool showMemClock = ${config.showMemClock !== false ? 'true' : 'false'};
     bool showVoltages = ${config.showVoltages !== false ? 'true' : 'false'};
+    bool showFrametimeGraph = ${config.showFrametimeGraph !== false ? 'true' : 'false'};
+    bool showFpsLow01 = ${config.showFpsLow01 !== false ? 'true' : 'false'};
+    bool showTopProcesses = ${config.showTopProcesses ? 'true' : 'false'};
     bool swapTopRow = ${config.swapTopRow ? 'true' : 'false'};
     bool swapMidRow = ${config.swapMidRow ? 'true' : 'false'};
     std::string rowOrder = "${(config.rowOrder && config.rowOrder.length === 3 ? config.rowOrder : ['top', 'mid', 'bot']).join(',')}";
     std::string botCardOrder = "${(config.botCardOrder && config.botCardOrder.length === 3 ? config.botCardOrder : ['ram', 'net', 'storage']).join(',')}";
     std::string quickProfile = "${config.activeQuickProfile ?? 'standard'}";
     std::wstring hiddenDrives = L"${escapeCppWide(config.drives.filter((d) => d.enabled === false).map((d) => d.label.replace(/\\+$/, '')).join(','))}";
+    std::wstring bgImagePath = L"${escapeCppWide(config.bgImagePath ?? '')}";
+    int bgImageOpacity = ${config.bgImageOpacity ?? 35};
 
     // Windows-Integration
     bool rememberPosition = ${config.rememberPosition ? 'true' : 'false'};
@@ -262,6 +268,10 @@ struct MonitorConfig {
     bool autostart = ${config.autostartWindows ? 'true' : 'false'};
     bool miniOverlay = ${config.startMiniOverlay ? 'true' : 'false'};
     bool requireAdmin = ${config.requireAdmin ? 'true' : 'false'};
+    bool clickThrough = ${config.clickThrough ? 'true' : 'false'};
+    bool autoGameProfile = ${config.autoGameProfile ? 'true' : 'false'};
+    int autoGameThresholdPct = ${config.autoGameThresholdPct ?? 45};
+    int windowOpacity = ${config.windowOpacity ?? 100};
 
     float cardRadius = ${config.cardRadius.toFixed(1)}f;
     float borderWidth = ${config.borderWidth.toFixed(1)}f;
@@ -451,6 +461,11 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "show_temp_sparkline") cfg.showTempSparkline = (val == "1" || val == "true");
                 else if (key == "show_mem_clock") cfg.showMemClock = (val == "1" || val == "true");
                 else if (key == "show_voltages") cfg.showVoltages = (val == "1" || val == "true");
+                else if (key == "show_frametime_graph") cfg.showFrametimeGraph = (val == "1" || val == "true");
+                else if (key == "show_fps_low01") cfg.showFpsLow01 = (val == "1" || val == "true");
+                else if (key == "show_top_processes") cfg.showTopProcesses = (val == "1" || val == "true");
+                else if (key == "bg_image_path") cfg.bgImagePath = Utf8ToWide(val);
+                else if (key == "bg_image_opacity") cfg.bgImageOpacity = std::clamp(std::stoi(val), 0, 100);
                 else if (key == "swap_top_row") cfg.swapTopRow = (val == "1" || val == "true");
                 else if (key == "swap_mid_row") cfg.swapMidRow = (val == "1" || val == "true");
                 else if (key == "row_order" && !val.empty()) cfg.rowOrder = val;
@@ -523,6 +538,10 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "autostart") cfg.autostart = (val == "1" || val == "true");
                 else if (key == "mini_overlay") cfg.miniOverlay = (val == "1" || val == "true");
                 else if (key == "require_admin") cfg.requireAdmin = (val == "1" || val == "true");
+                else if (key == "click_through") cfg.clickThrough = (val == "1" || val == "true");
+                else if (key == "auto_game_profile") cfg.autoGameProfile = (val == "1" || val == "true");
+                else if (key == "auto_game_threshold_pct") cfg.autoGameThresholdPct = std::clamp(std::stoi(val), 20, 95);
+                else if (key == "window_opacity") cfg.windowOpacity = std::clamp(std::stoi(val), 35, 100);
             } else if (section == "Sensors") {
                 if (key == "lhm_http_enabled") cfg.lhmHttpEnabled = (val == "1" || val == "true");
                 else if (key == "lhm_host" && !val.empty()) cfg.lhmHost = Utf8ToWide(val);
@@ -595,6 +614,11 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "show_temp_sparkline=" << (cfg.showTempSparkline ? 1 : 0) << "\\n";
     file << "show_mem_clock=" << (cfg.showMemClock ? 1 : 0) << "\\n";
     file << "show_voltages=" << (cfg.showVoltages ? 1 : 0) << "\\n";
+    file << "show_frametime_graph=" << (cfg.showFrametimeGraph ? 1 : 0) << "\\n";
+    file << "show_fps_low01=" << (cfg.showFpsLow01 ? 1 : 0) << "\\n";
+    file << "show_top_processes=" << (cfg.showTopProcesses ? 1 : 0) << "\\n";
+    file << "bg_image_path=" << WideToUtf8(cfg.bgImagePath) << "\\n";
+    file << "bg_image_opacity=" << cfg.bgImageOpacity << "\\n";
     file << "swap_top_row=" << (cfg.swapTopRow ? 1 : 0) << "\\n";
     file << "swap_mid_row=" << (cfg.swapMidRow ? 1 : 0) << "\\n";
     file << "row_order=" << cfg.rowOrder << "\\n";
@@ -663,7 +687,11 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "close_to_tray=" << (cfg.closeToTray ? 1 : 0) << "\\n";
     file << "autostart=" << (cfg.autostart ? 1 : 0) << "\\n";
     file << "mini_overlay=" << (cfg.miniOverlay ? 1 : 0) << "\\n";
-    file << "require_admin=" << (cfg.requireAdmin ? 1 : 0) << "\\n\\n";
+    file << "require_admin=" << (cfg.requireAdmin ? 1 : 0) << "\\n";
+    file << "click_through=" << (cfg.clickThrough ? 1 : 0) << "\\n";
+    file << "auto_game_profile=" << (cfg.autoGameProfile ? 1 : 0) << "\\n";
+    file << "auto_game_threshold_pct=" << cfg.autoGameThresholdPct << "\\n";
+    file << "window_opacity=" << cfg.windowOpacity << "\\n\\n";
 
     file << "[Sensors]\\n";
     file << "lhm_http_enabled=" << (cfg.lhmHttpEnabled ? 1 : 0) << "\\n";
@@ -676,8 +704,15 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
   const telemetryH = `#pragma once
 #include <windows.h>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "config.h"
+
+struct ProcessMetric {
+    std::wstring name;
+    float cpuPct = 0.0f;
+    float ramMb = 0.0f;
+};
 
 struct DriveMetric {
     std::wstring label;
@@ -757,6 +792,14 @@ struct TelemetrySnapshot {
     bool hasLiveTempSensor = false;
     bool fpsEtwActive = false;
     bool fpsEtwNeedsAdmin = false;
+
+    // Erweiterte Metriken (Frametime, 0,1% Low, Top-Prozesse, Diagnose, Benchmark-Status)
+    float fpsLow01 = 0.0f;
+    float frametimeMs = 0.0f;
+    std::vector<float> frametimeHistory;
+    std::vector<ProcessMetric> topProcesses;
+    std::wstring diagGpuBackend;
+    bool isBenchmarking = false;
 };
 
 class TelemetryCollector {
@@ -787,7 +830,8 @@ private:
     void SampleDrives(const MonitorConfig& cfg, std::vector<DriveMetric>& outDrives);
     void InitEtwFps();
     void CloseEtwFps();
-    bool SampleEtwFps(float& outFps, float& outLow1);
+    bool SampleEtwFps(float& outFps, float& outLow1, float& outLow01, float& outFrametimeMs);
+    void SampleTopProcesses(std::vector<ProcessMetric>& outProcs);
     bool SampleRtssFps(float& outFps, float& outLow1);
     float SampleDwmFps(DWORD nowMs, int monitorHz, float gpuLoad);
     void SampleDxgiGpu(TelemetrySnapshot& out);
@@ -858,6 +902,12 @@ private:
     size_t lastDrivesCfgCount_ = 0;
     DWORD lastDxgiMs_ = 0;
 
+    // Top-Prozesse Cache (alle 3 s aktualisiert)
+    DWORD lastProcMs_ = 0;
+    ULONGLONG prevProcSysTime_ = 0;
+    std::unordered_map<DWORD, ULONGLONG> prevProcTime_;
+    std::vector<ProcessMetric> cachedTopProcs_;
+
     // Natives Windows ETW FPS-Tracking ohne RivaTuner (DXGI + D3D9 Present_Start)
     struct EtwFpsState;
     EtwFpsState* etw_ = nullptr;
@@ -879,6 +929,8 @@ private:
 #include <dwmapi.h>
 #include <evntrace.h>
 #include <evntcons.h>
+#include <tlhelp32.h>
+#include <psapi.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -2417,9 +2469,11 @@ struct TelemetryCollector::EtwFpsState {
         pids.clear();
     }
 
-    bool Sample(float& outFps, float& outLow1) {
+    bool Sample(float& outFps, float& outLow1, float& outLow01, float& outFrametimeMs) {
         outFps = 0.0f;
         outLow1 = 0.0f;
+        outLow01 = 0.0f;
+        outFrametimeMs = 0.0f;
         if (!running.load()) return false;
 
         DWORD fgPid = 0;
@@ -2427,9 +2481,11 @@ struct TelemetryCollector::EtwFpsState {
         if (fgHwnd) GetWindowThreadProcessId(fgHwnd, &fgPid);
         ULONGLONG nowMs = GetTickCount64();
 
-        auto calcDeque = [&](const std::deque<double>& dq, ULONGLONG lastTick, float& fps, float& low1, size_t& count) -> bool {
+        auto calcDeque = [&](const std::deque<double>& dq, ULONGLONG lastTick, float& fps, float& low1, float& low01, float& ftMs, size_t& count) -> bool {
             fps = 0.0f;
             low1 = 0.0f;
+            low01 = 0.0f;
+            ftMs = 0.0f;
             count = 0;
             if (dq.size() < 2) return false;
             if (nowMs > lastTick && (nowMs - lastTick) > 3000ULL) return false;
@@ -2458,23 +2514,34 @@ struct TelemetryCollector::EtwFpsState {
                 if (dt > 0.0002 && dt < 1.0) dts.push_back(dt);
             }
             float l1 = f;
+            float l01 = f;
+            float curFt = (f > 0.1f) ? (1000.0f / f) : 0.0f;
+            if (!dts.empty()) {
+                curFt = static_cast<float>(dts.back() * 1000.0);
+            }
             if (dts.size() >= 6) {
                 std::sort(dts.begin(), dts.end());
                 size_t p99 = std::min(dts.size() - 1, static_cast<size_t>(std::floor(static_cast<double>(dts.size() - 1) * 0.99)));
+                size_t p999 = std::min(dts.size() - 1, static_cast<size_t>(std::floor(static_cast<double>(dts.size() - 1) * 0.999)));
                 if (dts[p99] > 0.0002) {
                     l1 = std::min(f, static_cast<float>(1.0 / dts[p99]));
+                }
+                if (dts[p999] > 0.0002) {
+                    l01 = std::min(l1, static_cast<float>(1.0 / dts[p999]));
                 }
             }
             fps = f;
             low1 = l1;
+            low01 = l01;
+            ftMs = curFt;
             count = recent.size();
             return true;
         };
 
-        auto calcPid = [&](const PidFrames& pf, float& fps, float& low1, size_t& count) -> bool {
+        auto calcPid = [&](const PidFrames& pf, float& fps, float& low1, float& low01, float& ftMs, size_t& count) -> bool {
             if (pf.ignored) return false;
-            if (calcDeque(pf.apiSec, pf.lastApiTickMs, fps, low1, count)) return true;
-            return calcDeque(pf.dxgkSec, pf.lastDxgkTickMs, fps, low1, count);
+            if (calcDeque(pf.apiSec, pf.lastApiTickMs, fps, low1, low01, ftMs, count)) return true;
+            return calcDeque(pf.dxgkSec, pf.lastDxgkTickMs, fps, low1, low01, ftMs, count);
         };
 
         std::lock_guard<std::mutex> lk(mu);
@@ -2490,11 +2557,13 @@ struct TelemetryCollector::EtwFpsState {
         if (fgPid != 0 && fgPid != selfPid) {
             auto it = pids.find(fgPid);
             if (it != pids.end()) {
-                float f = 0.0f, l1 = 0.0f;
+                float f = 0.0f, l1 = 0.0f, l01 = 0.0f, ft = 0.0f;
                 size_t cnt = 0;
-                if (calcPid(it->second, f, l1, cnt) && cnt >= 3) {
+                if (calcPid(it->second, f, l1, l01, ft, cnt) && cnt >= 3) {
                     outFps = f;
                     outLow1 = l1;
+                    outLow01 = l01;
+                    outFrametimeMs = ft;
                     return true;
                 }
             }
@@ -2503,23 +2572,27 @@ struct TelemetryCollector::EtwFpsState {
         // 2. Falls Fokus auf Zweitmonitor/PC Monitor Studio liegt: aktivsten Spiel-/3D-Prozess waehlen
         bool found = false;
         size_t bestCount = 0;
-        float bestFps = 0.0f, bestLow1 = 0.0f;
+        float bestFps = 0.0f, bestLow1 = 0.0f, bestLow01 = 0.0f, bestFt = 0.0f;
         for (const auto& kv : pids) {
             if (kv.first == selfPid || kv.second.ignored) continue;
-            float f = 0.0f, l1 = 0.0f;
+            float f = 0.0f, l1 = 0.0f, l01 = 0.0f, ft = 0.0f;
             size_t cnt = 0;
-            if (calcPid(kv.second, f, l1, cnt) && cnt >= 4) {
+            if (calcPid(kv.second, f, l1, l01, ft, cnt) && cnt >= 4) {
                 if (!found || cnt > bestCount || (cnt == bestCount && f > bestFps)) {
                     found = true;
                     bestCount = cnt;
                     bestFps = f;
                     bestLow1 = l1;
+                    bestLow01 = l01;
+                    bestFt = ft;
                 }
             }
         }
         if (found) {
             outFps = bestFps;
             outLow1 = bestLow1;
+            outLow01 = bestLow01;
+            outFrametimeMs = bestFt;
             return true;
         }
         return false;
@@ -2539,13 +2612,96 @@ void TelemetryCollector::CloseEtwFps() {
     }
 }
 
-bool TelemetryCollector::SampleEtwFps(float& outFps, float& outLow1) {
+bool TelemetryCollector::SampleEtwFps(float& outFps, float& outLow1, float& outLow01, float& outFrametimeMs) {
     if (!etw_) return false;
     if (!etw_->running.load()) {
         etw_->Start();
         if (!etw_->running.load()) return false;
     }
-    return etw_->Sample(outFps, outLow1);
+    return etw_->Sample(outFps, outLow1, outLow01, outFrametimeMs);
+}
+
+void TelemetryCollector::SampleTopProcesses(std::vector<ProcessMetric>& outProcs) {
+    DWORD nowMs = GetTickCount();
+    if (!cachedTopProcs_.empty() && (nowMs - lastProcMs_) < 3000u) {
+        outProcs = cachedTopProcs_;
+        return;
+    }
+    lastProcMs_ = nowMs;
+
+    FILETIME ftNow{};
+    GetSystemTimeAsFileTime(&ftNow);
+    ULARGE_INTEGER sysNow{};
+    sysNow.LowPart = ftNow.dwLowDateTime;
+    sysNow.HighPart = ftNow.dwHighDateTime;
+    ULONGLONG sysDelta = (prevProcSysTime_ > 0 && sysNow.QuadPart > prevProcSysTime_)
+        ? (sysNow.QuadPart - prevProcSysTime_) : 0;
+    prevProcSysTime_ = sysNow.QuadPart;
+
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    double numCores = std::max(1.0, static_cast<double>(si.dwNumberOfProcessors));
+
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        outProcs = cachedTopProcs_;
+        return;
+    }
+
+    std::unordered_map<DWORD, ULONGLONG> nextTimes;
+    std::vector<ProcessMetric> list;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == 0) continue;
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (!hProc) continue;
+
+            float cpuPct = 0.0f;
+            float ramMb = 0.0f;
+
+            FILETIME ftCreate{}, ftExit{}, ftKernel{}, ftUser{};
+            if (GetProcessTimes(hProc, &ftCreate, &ftExit, &ftKernel, &ftUser)) {
+                ULARGE_INTEGER k{}, u{};
+                k.LowPart = ftKernel.dwLowDateTime; k.HighPart = ftKernel.dwHighDateTime;
+                u.LowPart = ftUser.dwLowDateTime; u.HighPart = ftUser.dwHighDateTime;
+                ULONGLONG total = k.QuadPart + u.QuadPart;
+                nextTimes[pe.th32ProcessID] = total;
+                auto it = prevProcTime_.find(pe.th32ProcessID);
+                if (it != prevProcTime_.end() && sysDelta > 0 && total >= it->second) {
+                    double pct = (static_cast<double>(total - it->second) / (static_cast<double>(sysDelta) * numCores)) * 100.0;
+                    cpuPct = static_cast<float>(std::clamp(pct, 0.0, 100.0));
+                }
+            }
+
+            PROCESS_MEMORY_COUNTERS pmc{};
+            pmc.cb = sizeof(pmc);
+            if (K32GetProcessMemoryInfo(hProc, &pmc, sizeof(pmc))) {
+                ramMb = static_cast<float>(pmc.WorkingSetSize) / (1024.0f * 1024.0f);
+            }
+            CloseHandle(hProc);
+
+            if (ramMb > 12.0f || cpuPct > 0.2f) {
+                ProcessMetric pm;
+                pm.name = pe.szExeFile;
+                pm.cpuPct = cpuPct;
+                pm.ramMb = ramMb;
+                list.push_back(std::move(pm));
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    prevProcTime_.swap(nextTimes);
+
+    std::sort(list.begin(), list.end(), [](const ProcessMetric& a, const ProcessMetric& b) {
+        float sa = a.cpuPct * 80.0f + a.ramMb * 0.02f;
+        float sb = b.cpuPct * 80.0f + b.ramMb * 0.02f;
+        return sa > sb;
+    });
+    if (list.size() > 3) list.resize(3);
+    cachedTopProcs_ = list;
+    outProcs = cachedTopProcs_;
 }
 
 bool TelemetryCollector::SampleRtssFps(float& outFps, float& outLow1) {
@@ -2893,25 +3049,40 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
     //    Prioritaet: Natives Windows ETW (DXGI + D3D9) -> RTSS Shared Memory V2 -> LHM -> Windows DWM Fallback
     float etwFps = 0.0f;
     float etwLow1 = 0.0f;
+    float etwLow01 = 0.0f;
+    float etwFtMs = 0.0f;
     float rtssFps = 0.0f;
     float rtssLow1 = 0.0f;
-    if (SampleEtwFps(etwFps, etwLow1)) {
+    if (SampleEtwFps(etwFps, etwLow1, etwLow01, etwFtMs)) {
         out.fps = etwFps;
         out.fpsLow1 = etwLow1;
+        out.fpsLow01 = etwLow01;
+        out.frametimeMs = etwFtMs;
         out.fpsSource = L"ETW";
     } else if (SampleRtssFps(rtssFps, rtssLow1)) {
         out.fps = rtssFps;
         out.fpsLow1 = rtssLow1;
+        out.fpsLow01 = rtssLow1 > 0.0f ? (rtssLow1 * 0.85f) : 0.0f;
+        out.frametimeMs = rtssFps > 0.1f ? (1000.0f / rtssFps) : 0.0f;
         out.fpsSource = L"RTSS";
     } else if (lhmFps > 0.0f) {
         out.fps = lhmFps;
+        out.frametimeMs = lhmFps > 0.1f ? (1000.0f / lhmFps) : 0.0f;
         out.fpsSource = L"LHM";
     } else {
         out.fps = SampleDwmFps(nowMs, out.monitorRefreshHz, out.gpuLoad);
+        out.frametimeMs = out.fps > 0.1f ? (1000.0f / out.fps) : 0.0f;
         out.fpsSource = out.fps > 0.0f ? L"DWM" : L"";
     }
     out.fpsEtwActive = (etw_ != nullptr && etw_->running.load());
     out.fpsEtwNeedsAdmin = (etw_ != nullptr && etw_->accessDenied.load());
+    out.diagGpuBackend = nvmlReady_ ? L"NVML" : (adlReady_ ? L"ADL" : (out.hasLiveTempSensor ? L"LHM" : L"PDH/DXGI"));
+
+    if (cfg.showTopProcesses) {
+        SampleTopProcesses(out.topProcesses);
+    } else {
+        out.topProcesses.clear();
+    }
 
     // Prozentwert fuer VRAM aktuell halten
     if (out.gpuVramTotalMb > 0.0f) {
@@ -2925,9 +3096,12 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
     out.gpuPeakTempC = std::max(out.gpuPeakTempC, out.gpuTempC);
     if (out.gpuHotspotC < out.gpuTempC) out.gpuHotspotC = out.gpuTempC + 8.0f;
 
-    // Verlauf aktualisieren & High/Avg/1% Low berechnen
+    // Verlauf aktualisieren & High/Avg/1%/0,1% Low berechnen
     out.fpsHistory.push_back(out.fps);
     if (out.fpsHistory.size() > 60) out.fpsHistory.erase(out.fpsHistory.begin());
+    out.frametimeHistory.push_back(out.frametimeMs);
+    if (out.frametimeHistory.size() > 36) out.frametimeHistory.erase(out.frametimeHistory.begin());
+
     std::vector<float> nzFps;
     float fpsSum = 0.0f;
     float fpsMax = 0.0f;
@@ -2944,8 +3118,10 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
         if (!nzFps.empty()) {
             std::sort(nzFps.begin(), nzFps.end());
             out.fpsLow1 = nzFps[0];
+            out.fpsLow01 = nzFps[0] * 0.85f;
         } else {
             out.fpsLow1 = 0.0f;
+            out.fpsLow01 = 0.0f;
         }
     }
 
@@ -2987,11 +3163,13 @@ private:
     ColorRGB AdjustColor(const ColorRGB& c, float factor) const;
 
     void DrawAmbientBackdrop(const MonitorConfig& cfg);
+    void EnsureBackgroundImage(const MonitorConfig& cfg);
     void DrawCard(const D2D1_RECT_F& rect, const MonitorConfig& cfg);
     void DrawProgressBar(const D2D1_RECT_F& rect, float pct, const ColorRGB& color, const MonitorConfig& cfg);
     void DrawCircularGauge(float cx, float cy, float size, float pct, float powerW, bool showPower, const wchar_t* loadLabel, const ColorRGB& accentColor, const MonitorConfig& cfg);
     void DrawRamMiniRing(float cx, float cy, float size, float pct, const ColorRGB& color, const MonitorConfig& cfg);
     void DrawFpsGraph(const D2D1_RECT_F& rect, const std::vector<float>& history, float maxVal, float fpsHigh, float fpsAvg, const MonitorConfig& cfg);
+    void DrawFrametimeGraph(const D2D1_RECT_F& rect, const std::vector<float>& history, float currentMs, const MonitorConfig& cfg);
     void DrawNetSparkline(const D2D1_RECT_F& rect, const std::vector<float>& down, const std::vector<float>& up, const MonitorConfig& cfg);
     void DrawTempSparkline(const D2D1_RECT_F& rect, const std::vector<float>& history, const ColorRGB& color);
     void RenderMiniOverlay(const MonitorConfig& cfg, const TelemetrySnapshot& data);
@@ -3016,6 +3194,8 @@ private:
     ID2D1StrokeStyle* dashStroke_ = nullptr;
     ID2D1StrokeStyle* dotStroke_ = nullptr;
     ID2D1StrokeStyle* roundStroke_ = nullptr;
+    ID2D1Bitmap* bgBitmap_ = nullptr;
+    std::wstring loadedBgPath_;
     bool cacheDirty_ = true;
 
     IDWriteTextFormat* fmtClock_ = nullptr;
@@ -3056,6 +3236,7 @@ private:
 `;
 
   const rendererCpp = `#include "renderer.h"
+#include <wincodec.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -3206,6 +3387,8 @@ bool SensorRenderer::CreateDeviceResources() {
 }
 
 void SensorRenderer::DiscardResources() {
+    if (bgBitmap_) { bgBitmap_->Release(); bgBitmap_ = nullptr; }
+    loadedBgPath_.clear();
     if (brush_) { brush_->Release(); brush_ = nullptr; }
     if (cacheRT_) { cacheRT_->Release(); cacheRT_ = nullptr; }
     if (hwndTarget_) { hwndTarget_->Release(); hwndTarget_ = nullptr; }
@@ -3253,6 +3436,35 @@ void SensorRenderer::DrawTextStr(const std::wstring& text, const D2D1_RECT_F& re
     target_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), fmt, rect, brush_);
 }
 
+void SensorRenderer::EnsureBackgroundImage(const MonitorConfig& cfg) {
+    if (cfg.bgImagePath == loadedBgPath_) return;
+    if (bgBitmap_) { bgBitmap_->Release(); bgBitmap_ = nullptr; }
+    loadedBgPath_ = cfg.bgImagePath;
+    if (cfg.bgImagePath.empty() || !cacheRT_) return;
+
+    IWICImagingFactory* wic = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+    if (FAILED(hr) || !wic) return;
+
+    IWICBitmapDecoder* decoder = nullptr;
+    hr = wic->CreateDecoderFromFilename(cfg.bgImagePath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder);
+    if (SUCCEEDED(hr) && decoder) {
+        IWICBitmapFrameDecode* frame = nullptr;
+        if (SUCCEEDED(decoder->GetFrame(0, &frame)) && frame) {
+            IWICFormatConverter* conv = nullptr;
+            if (SUCCEEDED(wic->CreateFormatConverter(&conv)) && conv) {
+                if (SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeMedianCut))) {
+                    cacheRT_->CreateBitmapFromWicBitmap(conv, nullptr, &bgBitmap_);
+                }
+                conv->Release();
+            }
+            frame->Release();
+        }
+        decoder->Release();
+    }
+    wic->Release();
+}
+
 void SensorRenderer::DrawAmbientBackdrop(const MonitorConfig& cfg) {
     target_->Clear(ToD2D(cfg.background));
     auto drawGlow = [&](float cx, float cy, float rx, float ry, const ColorRGB& col, float alpha) {
@@ -3287,6 +3499,20 @@ void SensorRenderer::DrawAmbientBackdrop(const MonitorConfig& cfg) {
         }
         for (float y = 0.0f; y <= BASE_H; y += 48.0f) {
             target_->DrawLine(D2D1::Point2F(0.0f, y), D2D1::Point2F(BASE_W, y), brush_, 1.0f);
+        }
+    }
+
+    EnsureBackgroundImage(cfg);
+    if (bgBitmap_ && cfg.bgImageOpacity > 0) {
+        D2D1_SIZE_F bmpSz = bgBitmap_->GetSize();
+        if (bmpSz.width > 1.0f && bmpSz.height > 1.0f) {
+            float scale = std::max(BASE_W / bmpSz.width, BASE_H / bmpSz.height);
+            float dw = bmpSz.width * scale;
+            float dh = bmpSz.height * scale;
+            float ox = (BASE_W - dw) * 0.5f;
+            float oy = (BASE_H - dh) * 0.5f;
+            float alpha = std::clamp(static_cast<float>(cfg.bgImageOpacity) / 100.0f, 0.0f, 1.0f);
+            target_->DrawBitmap(bgBitmap_, D2D1::RectF(ox, oy, ox + dw, oy + dh), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         }
     }
 }
@@ -4034,6 +4260,58 @@ void SensorRenderer::DrawTempSparkline(const D2D1_RECT_F& rect, const std::vecto
     target_->DrawEllipse(D2D1::Ellipse(lastPt, 3.0f, 3.0f), brush_, 1.6f);
 }
 
+void SensorRenderer::DrawFrametimeGraph(const D2D1_RECT_F& rect, const std::vector<float>& history, float currentMs, const MonitorConfig& cfg) {
+    float w = rect.right - rect.left;
+    float h = rect.bottom - rect.top;
+    if (w < 60.0f || h < 14.0f) return;
+
+    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.03f));
+    target_->FillRoundedRectangle(D2D1::RoundedRect(rect, 6.0f, 6.0f), brush_);
+
+    DrawTextStr(L"FT", D2D1::RectF(rect.left + 8.0f, rect.top, rect.left + 38.0f, rect.bottom), fmtTiny_, cfg.textMuted);
+
+    wchar_t msBuf[32] = {};
+    swprintf_s(msBuf, L"%.1f ms", currentMs);
+    ColorRGB lineCol = (currentMs > 33.0f) ? cfg.barCrit : ((currentMs > 16.7f) ? cfg.barWarn : cfg.gaugeAccent);
+    DrawTextStr(msBuf, D2D1::RectF(rect.right - 72.0f, rect.top, rect.right - 8.0f, rect.bottom), fmtTinyRight_, currentMs > 0.05f ? lineCol : cfg.textMuted);
+
+    float gx0 = rect.left + 36.0f;
+    float gx1 = rect.right - 74.0f;
+    float gw = gx1 - gx0;
+    float gy0 = rect.top + 3.0f;
+    float gy1 = rect.bottom - 3.0f;
+    float gh = gy1 - gy0;
+    if (gw < 24.0f || gh < 8.0f) return;
+
+    float maxVal = 25.0f;
+    for (float v : history) maxVal = std::max(maxVal, v * 1.15f);
+
+    // 16.67 ms (60 FPS) Referenzlinie
+    float y60 = gy1 - std::clamp(16.67f / maxVal, 0.0f, 1.0f) * gh;
+    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+    target_->DrawLine(D2D1::Point2F(gx0, y60), D2D1::Point2F(gx1, y60), brush_, 1.0f, dashStroke_);
+
+    if (history.size() < 2) return;
+    ID2D1PathGeometry* geo = nullptr;
+    if (FAILED(factory_->CreatePathGeometry(&geo)) || !geo) return;
+    ID2D1GeometrySink* sink = nullptr;
+    if (SUCCEEDED(geo->Open(&sink))) {
+        for (size_t i = 0; i < history.size(); ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(history.size() - 1);
+            float px = gx0 + t * gw;
+            float py = gy1 - std::clamp(history[i] / maxVal, 0.0f, 1.0f) * gh;
+            if (i == 0) sink->BeginFigure(D2D1::Point2F(px, py), D2D1_FIGURE_BEGIN_HOLLOW);
+            else sink->AddLine(D2D1::Point2F(px, py));
+        }
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        sink->Close();
+        sink->Release();
+        brush_->SetColor(ToD2D(lineCol, 0.95f));
+        target_->DrawGeometry(geo, brush_, 1.8f, roundStroke_);
+    }
+    geo->Release();
+}
+
 void SensorRenderer::RenderMiniOverlay(const MonitorConfig& cfg, const TelemetrySnapshot& data) {
     target_ = hwndTarget_;
     hwndTarget_->BeginDraw();
@@ -4085,7 +4363,13 @@ void SensorRenderer::RenderMiniOverlay(const MonitorConfig& cfg, const Telemetry
     if (cfg.showDriveIo && x + 140.0f < win.width - 54.0f) {
         drawSep();
         swprintf_s(buf, L"R %.0f W %.0f MB/s", data.diskReadMbs, data.diskWriteMbs);
-        DrawTextStr(buf, D2D1::RectF(x, midY - 13.0f, win.width - 58.0f, midY + 13.0f), fmtTiny_, cfg.textMuted);
+        DrawTextStr(buf, D2D1::RectF(x, midY - 13.0f, win.width - 110.0f, midY + 13.0f), fmtTiny_, cfg.textMuted);
+    }
+
+    if (data.isBenchmarking) {
+        DrawTextStr(L"REC", D2D1::RectF(win.width - 102.0f, midY - 12.0f, win.width - 58.0f, midY + 12.0f), fmtTinyRight_, cfg.barCrit);
+    } else if (cfg.clickThrough) {
+        DrawTextStr(L"F8", D2D1::RectF(win.width - 96.0f, midY - 12.0f, win.width - 58.0f, midY + 12.0f), fmtTinyRight_, cfg.gaugeAccent);
     }
 
     float gSize = std::min(38.0f, std::max(24.0f, win.height - 24.0f));
@@ -4167,10 +4451,12 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
     const int midCount = (cfg.showCpuCard ? 1 : 0) + (cfg.showGpuCard ? 1 : 0);
     const int botCount = (cfg.showRamCard ? 1 : 0) + (cfg.showNetworkCard ? 1 : 0) + (cfg.showStorageCard ? 1 : 0);
 
+    const bool showProcBar = (cfg.showTopProcesses && !data.topProcesses.empty());
+    const float procBarH = showProcBar ? 54.0f : 0.0f;
     const float topH = (topCount > 0) ? 190.0f : 0.0f;
-    const float botH = (botCount > 0) ? ((midCount == 0) ? (BASE_H - pad * 2.0f - (topCount > 0 ? topH + gap : 0.0f)) : 256.0f) : 0.0f;
+    const float botH = (botCount > 0) ? ((midCount == 0) ? (BASE_H - pad * 2.0f - (topCount > 0 ? topH + gap : 0.0f) - (showProcBar ? procBarH + gap : 0.0f)) : 256.0f) : 0.0f;
     const float innerW = BASE_W - pad * 2.0f;
-    const float availHAll = BASE_H - pad * 2.0f;
+    const float availHAll = BASE_H - pad * 2.0f - (showProcBar ? (procBarH + gap) : 0.0f);
     const int activeRows = (topCount > 0 ? 1 : 0) + (midCount > 0 ? 1 : 0) + (botCount > 0 ? 1 : 0);
     const float totalRowGaps = activeRows > 1 ? gap * static_cast<float>(activeRows - 1) : 0.0f;
     const float midHComputed = (midCount > 0) ? std::max(240.0f, availHAll - topH - botH - totalRowGaps) : 0.0f;
@@ -4283,6 +4569,21 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
             }
             DrawTextStr(buf, fpsRect, fmtFps_, cfg.fpsColor);
             DrawTextStr(L"FPS", D2D1::RectF(cTopR.left + 36 + fpsNumW + 8.0f, cTopR.top + 42, cTopR.left + 320.0f, cTopR.top + 104), fmtFpsLabel_, cfg.textMuted);
+            if (data.isBenchmarking) {
+                D2D1_RECT_F recR = D2D1::RectF(cTopR.left + 36 + fpsNumW + 88.0f, cTopR.top + 44, cTopR.left + 36 + fpsNumW + 142.0f, cTopR.top + 68);
+                brush_->SetColor(ToD2D(cfg.barCrit, 0.24f));
+                target_->FillRoundedRectangle(D2D1::RoundedRect(recR, 5.0f, 5.0f), brush_);
+                brush_->SetColor(ToD2D(cfg.barCrit, 0.85f));
+                target_->DrawRoundedRectangle(D2D1::RoundedRect(recR, 5.0f, 5.0f), brush_, 1.2f);
+                DrawTextStr(L"REC", recR, fmtTinyCenter_, cfg.barCrit);
+            } else if (cfg.clickThrough) {
+                D2D1_RECT_F f8R = D2D1::RectF(cTopR.left + 36 + fpsNumW + 88.0f, cTopR.top + 44, cTopR.left + 36 + fpsNumW + 132.0f, cTopR.top + 68);
+                brush_->SetColor(ToD2D(cfg.gaugeAccent, 0.20f));
+                target_->FillRoundedRectangle(D2D1::RoundedRect(f8R, 5.0f, 5.0f), brush_);
+                brush_->SetColor(ToD2D(cfg.gaugeAccent, 0.80f));
+                target_->DrawRoundedRectangle(D2D1::RoundedRect(f8R, 5.0f, 5.0f), brush_, 1.2f);
+                DrawTextStr(L"F8", f8R, fmtTinyCenter_, cfg.gaugeAccent);
+            }
             if (!data.fpsSource.empty()) {
                 ColorRGB srcCol = (data.fpsSource == L"ETW") ? cfg.barGood : cfg.textMuted;
                 DrawTextStr(data.fpsSource, D2D1::RectF(cTopR.left + 36 + fpsNumW + 10.0f, cTopR.top + 80, cTopR.left + 320.0f, cTopR.top + 102), fmtTiny_, srcCol, 0.85f);
@@ -4300,16 +4601,25 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
             }
             if (data.fpsHigh > 0.5f || data.fpsAvg > 0.5f || data.fpsLow1 > 0.5f) {
                 swprintf_s(buf, L"MAX %d", static_cast<int>(std::round(data.fpsHigh)));
-                DrawTextStr(buf, D2D1::RectF(cTopR.left + 38, cTopR.top + 140, cTopR.left + 130, cTopR.bottom - 18), fmtTiny_, cfg.barGood);
+                DrawTextStr(buf, D2D1::RectF(cTopR.left + 38, cTopR.top + 140, cTopR.left + 118, cTopR.bottom - 18), fmtTiny_, cfg.barGood);
                 swprintf_s(buf, L"AVG %d", static_cast<int>(std::round(data.fpsAvg)));
-                DrawTextStr(buf, D2D1::RectF(cTopR.left + 128, cTopR.top + 140, cTopR.left + 218, cTopR.bottom - 18), fmtTiny_, cfg.textPrimary);
+                DrawTextStr(buf, D2D1::RectF(cTopR.left + 116, cTopR.top + 140, cTopR.left + 196, cTopR.bottom - 18), fmtTiny_, cfg.textPrimary);
                 if (data.fpsLow1 > 0.5f) {
                     swprintf_s(buf, L"1%% %d", static_cast<int>(std::round(data.fpsLow1)));
-                    DrawTextStr(buf, D2D1::RectF(cTopR.left + 216, cTopR.top + 140, cTopR.left + 322, cTopR.bottom - 18), fmtTiny_, cfg.barWarn);
+                    DrawTextStr(buf, D2D1::RectF(cTopR.left + 194, cTopR.top + 140, cTopR.left + 266, cTopR.bottom - 18), fmtTiny_, cfg.barWarn);
+                }
+                if (cfg.showFpsLow01 && data.fpsLow01 > 0.5f) {
+                    swprintf_s(buf, L"0.1%% %d", static_cast<int>(std::round(data.fpsLow01)));
+                    DrawTextStr(buf, D2D1::RectF(cTopR.left + 262, cTopR.top + 140, cTopR.left + 356, cTopR.bottom - 18), fmtTiny_, cfg.barCrit);
                 }
             }
-            if (cfg.showFpsGraph) {
-                DrawFpsGraph(D2D1::RectF(cTopR.left + 340, cTopR.top + 20, cTopR.right - 96, cTopR.bottom - 20), data.fpsHistory, static_cast<float>(data.monitorRefreshHz), data.fpsHigh, data.fpsAvg, cfg);
+            if (cfg.showFpsGraph && cfg.showFrametimeGraph) {
+                DrawFpsGraph(D2D1::RectF(cTopR.left + 360, cTopR.top + 18, cTopR.right - 96, cTopR.bottom - 54), data.fpsHistory, static_cast<float>(data.monitorRefreshHz), data.fpsHigh, data.fpsAvg, cfg);
+                DrawFrametimeGraph(D2D1::RectF(cTopR.left + 360, cTopR.bottom - 48, cTopR.right - 96, cTopR.bottom - 18), data.frametimeHistory, data.frametimeMs, cfg);
+            } else if (cfg.showFpsGraph) {
+                DrawFpsGraph(D2D1::RectF(cTopR.left + 360, cTopR.top + 20, cTopR.right - 96, cTopR.bottom - 20), data.fpsHistory, static_cast<float>(data.monitorRefreshHz), data.fpsHigh, data.fpsAvg, cfg);
+            } else if (cfg.showFrametimeGraph) {
+                DrawFrametimeGraph(D2D1::RectF(cTopR.left + 360, cTopR.top + 66, cTopR.right - 96, cTopR.top + 124), data.frametimeHistory, data.frametimeMs, cfg);
             }
             gearRect_ = D2D1::RectF(cTopR.right - 76, cTopR.top + (topH - 48.0f) * 0.5f, cTopR.right - 28, cTopR.top + (topH + 48.0f) * 0.5f);
             DrawGearButton(gearRect_, cfg);
@@ -4748,6 +5058,26 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         }
     }
 
+    // Optionale Top-Prozesse Leiste unten
+    if (showProcBar) {
+        D2D1_RECT_F cProc = D2D1::RectF(pad, BASE_H - pad - procBarH, BASE_W - pad, BASE_H - pad);
+        DrawCard(cProc, cfg);
+        DrawTextStr(L"TOP-PROZESSE", D2D1::RectF(cProc.left + 28.0f, cProc.top, cProc.left + 210.0f, cProc.bottom), fmtTiny_, cfg.textMuted);
+        size_t pCount = std::min<size_t>(3, data.topProcesses.size());
+        float slotW = (cProc.right - cProc.left - 240.0f) / 3.0f;
+        for (size_t pi = 0; pi < pCount; ++pi) {
+            const auto& pm = data.topProcesses[pi];
+            float sx0 = cProc.left + 220.0f + static_cast<float>(pi) * slotW;
+            if (pm.ramMb >= 1024.0f) {
+                swprintf_s(buf, L"%.1f%%  ·  %.1f GB", pm.cpuPct, pm.ramMb / 1024.0f);
+            } else {
+                swprintf_s(buf, L"%.1f%%  ·  %.0f MB", pm.cpuPct, pm.ramMb);
+            }
+            DrawTextStr(pm.name, D2D1::RectF(sx0, cProc.top, sx0 + slotW * 0.56f, cProc.bottom), fmtSmallBold_, cfg.textPrimary);
+            DrawTextStr(buf, D2D1::RectF(sx0 + slotW * 0.54f, cProc.top, sx0 + slotW - 18.0f, cProc.bottom), fmtTinyRight_, cfg.gaugeAccent);
+        }
+    }
+
     // Fallback: Zahnrad-Button immer oben rechts erreichbar, auch wenn FPS-Karte ausgeblendet ist!
     if (!gearPlaced) {
         gearRect_ = D2D1::RectF(BASE_W - pad - 60, pad + 12, BASE_W - pad - 12, pad + 60);
@@ -4817,6 +5147,9 @@ struct SettingsCallbacks {
     std::function<void(const std::string& zone, int monIdx)> onSnap;
     std::function<void()> onOpenIni;
     std::function<void()> onRelaunchAdmin;
+    std::function<std::wstring(HWND)> onPickBgImage;
+    std::function<bool()> onToggleBenchmark;
+    std::function<void(bool)> onToggleClickThrough;
     std::function<void()> onClosed;
 };
 
@@ -4861,6 +5194,9 @@ private:
         ButtonOpenIni,
         ButtonAdmin,
         ButtonCancel,
+        PickBgImage,
+        ClearBgImage,
+        ToggleBenchmark,
         ScrollbarThumb
     };
 
@@ -5867,7 +6203,13 @@ void SettingsWindow::DrawActionButton(const wchar_t* label, const D2D1_RECT_F& r
         DrawCard(r, bg, hovered && enabled ? PalBorderHov() : PalBorder(), 8.0f);
         DrawTextLine(label, r, fmtBtn_, enabled ? PalText() : PalDim(), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
-    if (enabled) AddHit(r, kind, 0, (kind == HitKind::ButtonAdmin));
+    if (enabled) {
+        bool scroll = (kind == HitKind::ButtonAdmin ||
+                       kind == HitKind::PickBgImage ||
+                       kind == HitKind::ClearBgImage ||
+                       kind == HitKind::ToggleBenchmark);
+        AddHit(r, kind, 0, scroll);
+    }
 }
 `;
 
@@ -6243,6 +6585,29 @@ float SettingsWindow::RenderDesignTab(float x, float y, float w) {
         }
         y += 58.0f;
     }
+
+    DrawSectionTitle(L"Transparenz & Hintergrundbild", x, y, w);
+    y += 26.0f;
+    DrawIntStepperRow(L"Fenster-Deckkraft", &workingCfg_.windowOpacity, 35, 100, 5, L" %", x, y, w, 20);
+    y += 38.0f;
+    DrawIntStepperRow(L"Bild-Deckkraft", &workingCfg_.bgImageOpacity, 0, 100, 5, L" %", x, y, w, 21);
+    y += 40.0f;
+
+    float bgBtnGap = 8.0f;
+    float bgBtnW = (w - bgBtnGap) * 0.65f;
+    D2D1_RECT_F rPick = D2D1::RectF(x, y, x + bgBtnW, y + 34.0f);
+    D2D1_RECT_F rClr  = D2D1::RectF(x + bgBtnW + bgBtnGap, y, x + w, y + 34.0f);
+    DrawActionButton(L"Hintergrundbild wählen…", rPick, false, true, IsHovered(rPick, true), HitKind::PickBgImage);
+    DrawActionButton(L"Löschen", rClr, false, !workingCfg_.bgImagePath.empty(), IsHovered(rClr, true), HitKind::ClearBgImage);
+    y += 40.0f;
+
+    std::wstring bgLabel = L"Kein Bild gewählt (nur Verlauf/Farbe).";
+    if (!workingCfg_.bgImagePath.empty()) {
+        size_t pos = workingCfg_.bgImagePath.find_last_of(L"\\\\/");
+        bgLabel = L"Bild: " + ((pos == std::wstring::npos) ? workingCfg_.bgImagePath : workingCfg_.bgImagePath.substr(pos + 1));
+    }
+    DrawTextLine(bgLabel.c_str(), D2D1::RectF(x + 4.0f, y, x + w - 4.0f, y + 20.0f), fmtSmall_, PalDim());
+    y += 28.0f;
     return y;
 }
 
@@ -6405,6 +6770,12 @@ float SettingsWindow::RenderDisplayTab(float x, float y, float w) {
     sw(L"In Tray schließen", &workingCfg_.closeToTray);
     sw(L"Autostart mit Windows", &workingCfg_.autostart);
     sw(L"Mini-Overlay (F10)", &workingCfg_.miniOverlay);
+    sw(L"Click-Through beim Spielen (F8)", &workingCfg_.clickThrough);
+    sw(L"Auto-Profil bei Spielstart", &workingCfg_.autoGameProfile);
+    if (workingCfg_.autoGameProfile) {
+        DrawIntStepperRow(L"Auto-Gaming Schwelle (GPU)", &workingCfg_.autoGameThresholdPct, 20, 95, 5, L" %", x, y, w, 22);
+        y += 38.0f;
+    }
     sw(L"Admin beim Start", &workingCfg_.requireAdmin);
     return y + 8.0f;
 }
@@ -6435,6 +6806,8 @@ float SettingsWindow::RenderSensorsTab(float x, float y, float w) {
     sw(L"Mainboard-Name", &workingCfg_.showMotherboard);
     sw(L"Mainboard-Temp", &workingCfg_.showBoardTemp);
     sw(L"FPS-Graph", &workingCfg_.showFpsGraph);
+    sw(L"Frametime-Graph (ms)", &workingCfg_.showFrametimeGraph);
+    sw(L"0,1% Low FPS", &workingCfg_.showFpsLow01);
     sw(L"Monitor Hz", &workingCfg_.showMonitorHz);
     sw(L"VRAM (oben MB)", &workingCfg_.showVramTop);
     sw(L"VRAM-Balken GPU", &workingCfg_.showVramBar);
@@ -6459,6 +6832,7 @@ float SettingsWindow::RenderSensorsTab(float x, float y, float w) {
     sw(L"Laufwerksnamen", &workingCfg_.showDriveNames);
     sw(L"Laufwerkstemperaturen", &workingCfg_.showDriveTemps);
     sw(L"Speicher R/W MB/s", &workingCfg_.showDriveIo);
+    sw(L"Top-Prozesse (CPU/RAM)", &workingCfg_.showTopProcesses);
     y += 10.0f;
 
     DrawSectionTitle(L"Erkannte Laufwerke", x, y, w);
@@ -6501,6 +6875,23 @@ float SettingsWindow::RenderHardwareTab(float x, float y, float w) {
     DrawTextLine(L"Hinweis: Für exakte CPU/GPU/Hotspot-Temperaturen & Lüfter-RPM", D2D1::RectF(x + 12.0f, y + 8.0f, x + w - 12.0f, y + 28.0f), fmtSmall_, PalMuted());
     DrawTextLine(L"LibreHardwareMonitor starten → Remote Web Server aktivieren.", D2D1::RectF(x + 12.0f, y + 28.0f, x + w - 12.0f, y + 54.0f), fmtSmall_, PalDim());
     y += 80.0f;
+
+    DrawSectionTitle(L"System-Diagnose & Benchmark", x, y, w);
+    y += 26.0f;
+    DrawCard(D2D1::RectF(x, y, x + w, y + 66.0f), PalSurface(), PalBorder(), 10.0f);
+    std::wstring fpsSrcTxt = snapshot_.fpsSource.empty() ? L"Keine (ADMIN=ETW)" : snapshot_.fpsSource;
+    std::wstring gpuBkTxt  = snapshot_.diagGpuBackend.empty() ? L"PDH/DXGI" : snapshot_.diagGpuBackend;
+    std::wstring diagLine1 = L"FPS-Quelle: " + fpsSrcTxt + L"   ·   GPU-Backend: " + gpuBkTxt;
+    std::wstring diagLine2 = std::wstring(L"Admin: ") + (isAdmin_ ? L"Ja" : L"Nein") +
+                             L"   ·   Hotkeys: F8 Click-Through · F9 CSV-Benchmark";
+    DrawTextLine(diagLine1.c_str(), D2D1::RectF(x + 12.0f, y + 10.0f, x + w - 12.0f, y + 32.0f), fmtMono_, PalCyan());
+    DrawTextLine(diagLine2.c_str(), D2D1::RectF(x + 12.0f, y + 36.0f, x + w - 12.0f, y + 58.0f), fmtSmall_, PalMuted());
+    y += 76.0f;
+
+    D2D1_RECT_F rBench = D2D1::RectF(x, y, x + w, y + 38.0f);
+    DrawActionButton(snapshot_.isBenchmarking ? L"Benchmark stoppen & CSV speichern (F9)" : L"Benchmark starten (F9 · CSV-Export)",
+                     rBench, snapshot_.isBenchmarking, true, IsHovered(rBench, true), HitKind::ToggleBenchmark);
+    y += 48.0f;
 
     DrawSectionTitle(L"System & Berechtigungen", x, y, w);
     y += 28.0f;
@@ -6764,6 +7155,24 @@ void SettingsWindow::HandleClick(float x, float y) {
         case HitKind::ButtonCancel:
             CancelAndClose();
             return;
+        case HitKind::PickBgImage:
+            if (callbacks_.onPickBgImage) {
+                std::wstring chosen = callbacks_.onPickBgImage(hwnd_);
+                if (!chosen.empty()) {
+                    workingCfg_.bgImagePath = chosen;
+                    if (callbacks_.onApply) callbacks_.onApply(workingCfg_, true);
+                }
+            }
+            break;
+        case HitKind::ClearBgImage:
+            workingCfg_.bgImagePath.clear();
+            if (callbacks_.onApply) callbacks_.onApply(workingCfg_, true);
+            break;
+        case HitKind::ToggleBenchmark:
+            if (callbacks_.onToggleBenchmark) {
+                snapshot_.isBenchmarking = callbacks_.onToggleBenchmark();
+            }
+            break;
         case HitKind::ScrollbarThumb:
             break;
     }
@@ -6791,6 +7200,8 @@ void SettingsWindow::CancelAndClose() {
 #include <windowsx.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <commdlg.h>
+#include <fstream>
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -6849,6 +7260,10 @@ namespace {
     constexpr UINT IDM_SNAP_TOP_50    = 1056;
     constexpr UINT IDM_SNAP_BOT_50    = 1057;
     constexpr UINT IDM_MON_BASE       = 1060;
+    constexpr UINT IDM_CLICK_THROUGH  = 1070;
+    constexpr UINT IDM_BENCHMARK      = 1071;
+    constexpr int  HK_CLICK_THROUGH   = 1;
+    constexpr int  HK_BENCHMARK       = 2;
 
     MonitorConfig g_cfg;
     TelemetrySnapshot g_snapshot;
@@ -6867,6 +7282,21 @@ namespace {
     NOTIFYICONDATAW g_nid{};
     std::wstring g_iniPath;
     HWND g_mainHwnd = nullptr;
+
+    // Benchmark CSV Aufnahme (F9)
+    bool g_isBenchmarking = false;
+    std::ofstream g_benchFile;
+    std::wstring g_benchFileName;
+    int g_benchRows = 0;
+    double g_benchFpsSum = 0.0;
+    float g_benchFpsMin = 99999.0f;
+    ULONGLONG g_benchStartMs = 0;
+
+    // Auto-Profilwechsel bei Spielstart
+    bool g_autoGameActive = false;
+    ULONGLONG g_autoHighSinceMs = 0;
+    ULONGLONG g_autoLowSinceMs = 0;
+    std::string g_savedPreGameProfile = "standard";
 
     // Eigener Hintergrund-Thread fuer Telemetrie -> UI-Thread blockiert NIEMALS beim Verschieben!
     std::mutex g_cfgMutex;
@@ -7170,6 +7600,131 @@ namespace {
         }
     }
 
+    void ShowTrayBalloon(const wchar_t* title, const wchar_t* msg, DWORD flags = NIIF_INFO) {
+        if (!g_trayAdded) return;
+        NOTIFYICONDATAW nid = g_nid;
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = flags;
+        wcscpy_s(nid.szInfoTitle, title);
+        wcscpy_s(nid.szInfo, msg);
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+
+    void ApplyWindowLayeredState(HWND hwnd) {
+        if (!hwnd) return;
+        int op = std::clamp(g_cfg.windowOpacity, 35, 100);
+        bool needLayered = (op < 100) || g_cfg.clickThrough;
+        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        LONG_PTR nextEx = ex;
+        if (needLayered) nextEx |= WS_EX_LAYERED;
+        else nextEx &= ~WS_EX_LAYERED;
+        if (g_cfg.clickThrough) nextEx |= WS_EX_TRANSPARENT;
+        else nextEx &= ~WS_EX_TRANSPARENT;
+        if (nextEx != ex) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, nextEx);
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        if (needLayered) {
+            BYTE alpha = static_cast<BYTE>(std::clamp((op * 255 + 50) / 100, 89, 255));
+            SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+        }
+    }
+
+    void ToggleClickThrough(HWND hwnd) {
+        g_cfg.clickThrough = !g_cfg.clickThrough;
+        ApplyWindowLayeredState(hwnd);
+        SaveConfigIni(g_iniPath, g_cfg);
+        g_renderer.InvalidateCache();
+        if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
+        ShowTrayBalloon(
+            L"PC Monitor Studio — Overlay",
+            g_cfg.clickThrough
+                ? L"Click-Through AKTIV (Mausklicks gehen ans Spiel). Mit F8 deaktivieren."
+                : L"Click-Through DEAKTIVIERT. Fenster ist wieder bedienbar."
+        );
+    }
+
+    std::wstring PickBgImageDialog(HWND owner) {
+        wchar_t buf[MAX_PATH] = {};
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = L"Bilder (*.png;*.jpg;*.jpeg;*.bmp)\\0*.png;*.jpg;*.jpeg;*.bmp\\0Alle Dateien (*.*)\\0*.*\\0";
+        ofn.lpstrFile = buf;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (GetOpenFileNameW(&ofn)) {
+            return std::wstring(buf);
+        }
+        return L"";
+    }
+
+    void WriteBenchmarkCsvRow(const TelemetrySnapshot& snap) {
+        if (!g_isBenchmarking || !g_benchFile.is_open()) return;
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        char line[512] = {};
+        sprintf_s(line, "%04d-%02d-%02d %02d:%02d:%02d;%.1f;%.1f;%.1f;%.2f;%.1f;%.1f;%.1f;%.1f;%.1f;%.1f;%.1f;%.0f;%.1f\\n",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+                  snap.fps, snap.fpsLow1, snap.fpsLow01, snap.frametimeMs,
+                  snap.cpuLoad, snap.cpuTempC, snap.cpuPowerW,
+                  snap.gpuLoad, snap.gpuTempC, snap.gpuHotspotC, snap.gpuPowerW,
+                  snap.vramUsedMb, snap.ramPct);
+        g_benchFile << line;
+        g_benchRows++;
+        if (snap.fps > 0.5f) {
+            g_benchFpsSum += snap.fps;
+            if (snap.fps < g_benchFpsMin) g_benchFpsMin = snap.fps;
+        }
+    }
+
+    bool ToggleBenchmark(HWND hwnd) {
+        if (!g_isBenchmarking) {
+            std::wstring dir = GetExeDir() + L"\\\\benchmarks";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            SYSTEMTIME st{};
+            GetLocalTime(&st);
+            wchar_t fname[128] = {};
+            swprintf_s(fname, L"benchmark_%04d%02d%02d_%02d%02d%02d.csv",
+                       st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+            g_benchFileName = fname;
+            std::wstring fullPath = dir + L"\\\\" + g_benchFileName;
+            g_benchFile.open(fullPath.c_str(), std::ios::out | std::ios::trunc);
+            if (!g_benchFile.is_open()) {
+                ShowTrayBalloon(L"PC Monitor Studio — Benchmark", L"CSV-Datei konnte nicht erstellt werden.", NIIF_ERROR);
+                return false;
+            }
+            g_benchFile << "Zeit;FPS;1%Low;0.1%Low;Frametime_ms;CPU_%;CPU_C;CPU_W;GPU_%;GPU_C;GPU_Hotspot_C;GPU_W;VRAM_MB;RAM_%\\n";
+            g_isBenchmarking = true;
+            g_benchRows = 0;
+            g_benchFpsSum = 0.0;
+            g_benchFpsMin = 99999.0f;
+            g_benchStartMs = GetTickCount64();
+            g_snapshot.isBenchmarking = true;
+            g_renderer.InvalidateCache();
+            if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
+            ShowTrayBalloon(L"PC Monitor Studio — Benchmark REC", L"CSV-Aufnahme gestartet. Mit F9 stoppen & speichern.");
+            return true;
+        } else {
+            g_isBenchmarking = false;
+            g_snapshot.isBenchmarking = false;
+            if (g_benchFile.is_open()) {
+                g_benchFile.flush();
+                g_benchFile.close();
+            }
+            double avg = (g_benchRows > 0) ? (g_benchFpsSum / static_cast<double>(g_benchRows)) : 0.0;
+            double secs = static_cast<double>(GetTickCount64() - g_benchStartMs) / 1000.0;
+            wchar_t msg[256] = {};
+            swprintf_s(msg, L"Gespeichert: benchmarks\\\\%s (%d Zeilen, %.0f s, Avg %.1f FPS)",
+                       g_benchFileName.c_str(), g_benchRows, secs, avg);
+            ShowTrayBalloon(L"PC Monitor Studio — Benchmark fertig", msg);
+            g_renderer.InvalidateCache();
+            if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
+            return false;
+        }
+    }
+
     void OpenSettingsDialog(HWND owner) {
         if (g_settingsWin.IsOpen()) {
             g_settingsWin.Close();
@@ -7192,6 +7747,7 @@ namespace {
                 }
                 g_workerCv.notify_all();
                 if (g_mainHwnd) {
+                    ApplyWindowLayeredState(g_mainHwnd);
                     g_renderer.InvalidateCache();
                     InvalidateRect(g_mainHwnd, nullptr, FALSE);
                 }
@@ -7211,6 +7767,7 @@ namespace {
             if (g_mainHwnd) {
                 if (g_cfg.enableTrayIcon) AddTrayIcon(g_mainHwnd);
                 else RemoveTrayIcon();
+                ApplyWindowLayeredState(g_mainHwnd);
                 if (wantMini != g_miniActive) ToggleMiniOverlay(g_mainHwnd);
                 else if (wantFs && !g_isFullscreen) ToggleFullscreen(g_mainHwnd);
                 else if (!wantFs && g_isFullscreen) ToggleFullscreen(g_mainHwnd);
@@ -7237,6 +7794,21 @@ namespace {
             if (RelaunchAsAdmin(g_mainHwnd) && g_mainHwnd) {
                 g_settingsWin.Close();
                 DestroyWindow(g_mainHwnd);
+            }
+        };
+        cb.onPickBgImage = [](HWND dlgOwner) -> std::wstring {
+            return PickBgImageDialog(dlgOwner);
+        };
+        cb.onToggleBenchmark = []() -> bool {
+            return ToggleBenchmark(g_mainHwnd);
+        };
+        cb.onToggleClickThrough = [](bool enable) {
+            g_cfg.clickThrough = enable;
+            if (g_mainHwnd) {
+                ApplyWindowLayeredState(g_mainHwnd);
+                SaveConfigIni(g_iniPath, g_cfg);
+                g_renderer.InvalidateCache();
+                InvalidateRect(g_mainHwnd, nullptr, FALSE);
             }
         };
         cb.onClosed = []() {
@@ -7319,18 +7891,53 @@ namespace {
         } else {
             swprintf_s(msg, L"GPU hat %.0f°C erreicht (Hotspot %.0f°C)", snap.gpuTempC, snap.gpuHotspotC);
         }
-        NOTIFYICONDATAW nid = g_nid;
-        nid.uFlags = NIF_INFO;
-        nid.dwInfoFlags = NIIF_WARNING;
-        wcscpy_s(nid.szInfoTitle, L"PC Monitor Studio — Temperatur-Warnung");
-        wcscpy_s(nid.szInfo, msg);
-        Shell_NotifyIconW(NIM_MODIFY, &nid);
+        ShowTrayBalloon(L"PC Monitor Studio — Temperatur-Warnung", msg, NIIF_WARNING);
+    }
+
+    void MaybeAutoGameProfile(const TelemetrySnapshot& snap) {
+        if (!g_cfg.autoGameProfile) {
+            g_autoHighSinceMs = 0;
+            g_autoLowSinceMs = 0;
+            return;
+        }
+        ULONGLONG now = GetTickCount64();
+        bool gameSignal = (snap.gpuLoad >= static_cast<float>(g_cfg.autoGameThresholdPct)) ||
+                          (snap.fpsSource == L"ETW" && snap.fps >= 20.0f);
+        if (gameSignal) {
+            g_autoLowSinceMs = 0;
+            if (!g_autoGameActive) {
+                if (g_autoHighSinceMs == 0) g_autoHighSinceMs = now;
+                else if (now - g_autoHighSinceMs >= 4000ULL) {
+                    g_autoGameActive = true;
+                    if (g_cfg.quickProfile != "gaming") {
+                        g_savedPreGameProfile = g_cfg.quickProfile.empty() ? "standard" : g_cfg.quickProfile;
+                        ApplyQuickProfileMain("gaming");
+                        ShowTrayBalloon(L"PC Monitor Studio — Auto-Profil", L"Spiel erkannt → Profil 'Gaming' aktiviert.");
+                    }
+                }
+            }
+        } else {
+            g_autoHighSinceMs = 0;
+            if (g_autoGameActive) {
+                if (g_autoLowSinceMs == 0) g_autoLowSinceMs = now;
+                else if (now - g_autoLowSinceMs >= 15000ULL) {
+                    g_autoGameActive = false;
+                    std::string restore = g_savedPreGameProfile.empty() ? "standard" : g_savedPreGameProfile;
+                    if (restore != g_cfg.quickProfile) {
+                        ApplyQuickProfileMain(restore.c_str());
+                        ShowTrayBalloon(L"PC Monitor Studio — Auto-Profil", L"Desktop erkannt → Vorheriges Profil wiederhergestellt.");
+                    }
+                }
+            }
+        }
     }
 
     void ShowContextMenu(HWND hwnd, POINT pt) {
         HMENU menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, IDM_SETTINGS, L"Einstellungen... (Zahnrad / S)");
         AppendMenuW(menu, MF_STRING | (g_miniActive ? MF_CHECKED : 0), IDM_MINI, L"Mini-Overlay-Modus (F10)");
+        AppendMenuW(menu, MF_STRING | (g_cfg.clickThrough ? MF_CHECKED : 0), IDM_CLICK_THROUGH, L"Click-Through-Overlay (F8)");
+        AppendMenuW(menu, MF_STRING | (g_isBenchmarking ? MF_CHECKED : 0), IDM_BENCHMARK, g_isBenchmarking ? L"Benchmark stoppen & CSV (F9)" : L"Benchmark starten · CSV (F9)");
         AppendMenuW(menu, MF_STRING | (IsWindowVisible(hwnd) ? 0 : MF_CHECKED), IDM_TOGGLE_VIS, IsWindowVisible(hwnd) ? L"In Tray verstecken" : L"Fenster anzeigen");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         HMENU profMenu = CreatePopupMenu();
@@ -7410,6 +8017,9 @@ namespace {
                 g_mainHwnd = hwnd;
                 g_renderer.Initialize(hwnd);
                 AddTrayIcon(hwnd);
+                ApplyWindowLayeredState(hwnd);
+                RegisterHotKey(hwnd, HK_CLICK_THROUGH, 0, VK_F8);
+                RegisterHotKey(hwnd, HK_BENCHMARK, 0, VK_F9);
                 g_stopWorker = false;
                 g_workerThread = std::thread(TelemetryWorkerProc);
                 if (g_cfg.miniOverlay) ToggleMiniOverlay(hwnd);
@@ -7475,8 +8085,11 @@ namespace {
                 {
                     std::lock_guard<std::mutex> lk(g_snapMutex);
                     g_snapshot = g_sharedSnapshot;
+                    g_snapshot.isBenchmarking = g_isBenchmarking;
                 }
+                WriteBenchmarkCsvRow(g_snapshot);
                 MaybeShowTempAlert(g_snapshot);
+                MaybeAutoGameProfile(g_snapshot);
                 g_renderer.InvalidateCache();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -7603,9 +8216,21 @@ namespace {
                 }
                 break;
             }
+            case WM_HOTKEY: {
+                if (wParam == HK_CLICK_THROUGH) {
+                    ToggleClickThrough(hwnd);
+                    return 0;
+                } else if (wParam == HK_BENCHMARK) {
+                    ToggleBenchmark(hwnd);
+                    return 0;
+                }
+                break;
+            }
             case WM_KEYDOWN: {
                 if (wParam == VK_ESCAPE) DestroyWindow(hwnd);
                 else if (wParam == 'S') OpenSettingsDialog(hwnd);
+                else if (wParam == VK_F8) ToggleClickThrough(hwnd);
+                else if (wParam == VK_F9) ToggleBenchmark(hwnd);
                 else if (wParam == VK_F10) ToggleMiniOverlay(hwnd);
                 else if (wParam == VK_F11) ToggleFullscreen(hwnd);
                 else if (wParam == VK_F12) {
@@ -7627,6 +8252,8 @@ namespace {
                 switch (LOWORD(wParam)) {
                     case IDM_SETTINGS: OpenSettingsDialog(hwnd); break;
                     case IDM_MINI: ToggleMiniOverlay(hwnd); break;
+                    case IDM_CLICK_THROUGH: ToggleClickThrough(hwnd); break;
+                    case IDM_BENCHMARK: ToggleBenchmark(hwnd); break;
                     case IDM_TOGGLE_VIS:
                         if (IsWindowVisible(hwnd)) {
                             ShowWindow(hwnd, SW_HIDE);
@@ -7664,6 +8291,7 @@ namespace {
                             LoadConfigIni(g_iniPath, g_cfg);
                         }
                         g_workerCv.notify_all();
+                        ApplyWindowLayeredState(hwnd);
                         if (!g_cfg.snapZone.empty() && g_cfg.snapZone != "none") {
                             ApplySnapZone(hwnd, g_cfg.snapZone, g_cfg.monitorIndex);
                         } else {
@@ -7708,6 +8336,13 @@ namespace {
                 return 0;
             }
             case WM_DESTROY: {
+                UnregisterHotKey(hwnd, HK_CLICK_THROUGH);
+                UnregisterHotKey(hwnd, HK_BENCHMARK);
+                if (g_isBenchmarking && g_benchFile.is_open()) {
+                    g_benchFile.flush();
+                    g_benchFile.close();
+                    g_isBenchmarking = false;
+                }
                 SaveWindowBoundsIfNeeded(hwnd);
                 if (g_cfg.rememberPosition) SaveConfigIni(g_iniPath, g_cfg);
                 RemoveTrayIcon();
@@ -7726,6 +8361,7 @@ namespace {
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
     SetProcessDPIAware();
+    HRESULT hrComUi = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     g_iniPath = GetExeDir() + L"\\\\config.ini";
     LoadConfigIni(g_iniPath, g_cfg);
 
@@ -7777,6 +8413,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (SUCCEEDED(hrComUi)) CoUninitialize();
     return 0;
 }
 `;
@@ -7803,15 +8440,24 @@ Ein schnelles, natives **C++17 Hardware-Monitoring-Panel** mit **Direct2D & Dire
 - **Zahnrad-Button (oben rechts)** oder Taste **S**: Öffnet den integrierten **Einstellungen-Dialog** (Auflösung, Skalierung, Farbschema, Layout, VRAM/FPS-Graph, Auto-Erkennung, LibreHardwareMonitor-Port, Update-Intervall & direktes Speichern in \`config.ini\`).
 - **Rechtsklick** ins Fenster: Einstellungen oder Auflösung schnell umschalten (\`1920×1080\`, \`2560×1440\`, \`1280×720\`, \`1024×600\`, \`800×480\`, \`1920×480\`).
 - **Maus ziehen**: Fenster frei auf jeden Monitor verschieben (Position & Monitor werden automatisch gespeichert).
+- **F8**: **Click-Through-Overlay** global ein / aus (Mausklicks gehen direkt ans Spiel durch).
+- **F9**: **Benchmark-Aufnahme (CSV)** global starten / stoppen (speichert in \`benchmarks/benchmark_YYYYMMDD_HHMMSS.csv\`).
 - **F10**: Kompakter **Mini-Overlay-Modus** (FPS, CPU, GPU, RAM, Disk R/W) ein / aus.
 - **F11**: Vollbild ein / aus.
 - **F12**: Immer im Vordergrund ein / aus.
-- **System-Tray-Icon**: Linksklick zeigt das Fenster, Rechtsklick öffnet das Schnellmenü (Mini-Overlay, Autostart, Admin-Neustart, Beenden).
+- **System-Tray-Icon**: Linksklick zeigt das Fenster, Rechtsklick öffnet das Schnellmenü (Click-Through, Benchmark, Mini-Overlay, Autostart, Admin-Neustart, Beenden).
 - **R**: \`config.ini\` live neu laden (ohne Neustart!).
 - **Esc**: Programm beenden.
 
+## Neue Gaming- & Overlay-Features
+- **Frametime-Graph (ms) & 0,1% Low FPS**: Echtzeit-Frametime-Verlauf direkt unter dem FPS-Graph (per Tab *Sensoren* ein-/ausschaltbar).
+- **Benchmark-Aufnahme mit CSV-Export (\`F9\`)**: Schreibt Zeit, FPS, 1% Low, 0,1% Low, Frametime, CPU/GPU Last, Temp, Hotspot, Watt, VRAM und RAM als CSV-Datei.
+- **Auto-Profilwechsel bei Spielstart**: Wechselt nach ~4 s hoher GPU-Last oder aktivem ETW-Spiel (>= 20 FPS) automatisch auf das **Gaming**-Profil und stellt nach ~15 s Desktop-Leerlauf das vorherige Profil wieder her.
+- **Transparenz & eigenes Hintergrundbild**: Fenster-Deckkraft (35–100 %) und eigenes PNG/JPG/BMP-Hintergrundbild mit einstellbarer Bild-Deckkraft (Tab *Design*).
+- **Top-Prozesse (CPU & RAM)**: Optionaler Bottom-Strip mit den 3 größten CPU-/RAM-Prozessen (aktualisiert alle 3 s, Tab *Sensoren*).
+
 ## FPS ohne RivaTuner (RTSS) messen (nativ per Windows ETW)
-Die C++-App nutzt direkt **Windows ETW** (\`Microsoft-Windows-DXGI\` + \`Microsoft-Windows-D3D9\`), um echte **FPS & 1% Low** für DX9, DX10, DX11, DX12, Vulkan und OpenGL **komplett ohne RivaTuner Statistics Server (RTSS)** auszulesen – ohne DLL-Injection und Anti-Cheat-sicher (gleiches Verfahren wie PresentMon / Xbox Game Bar).
+Die C++-App nutzt direkt **Windows ETW** (\`Microsoft-Windows-DXGI\` + \`Microsoft-Windows-D3D9\`), um echte **FPS, 1% Low, 0,1% Low & Frametime** für DX9, DX10, DX11, DX12, Vulkan und OpenGL **komplett ohne RivaTuner Statistics Server (RTSS)** auszulesen – ohne DLL-Injection und Anti-Cheat-sicher (gleiches Verfahren wie PresentMon / Xbox Game Bar).
 - **Wichtig:** Für ETW einmalig **„Als Admin neu starten“** (Einstellungen / Rechtsklick-Menü) oder **„Admin beim Start“** aktivieren. Danach erscheint unter \`FPS\` automatisch **\`ETW\`**.
 - Falls RTSS oder LibreHardwareMonitor zusätzlich laufen, dienen sie als automatischer Fallback.
 

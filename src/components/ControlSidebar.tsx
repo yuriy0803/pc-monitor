@@ -67,6 +67,7 @@ export function ControlSidebar({
   const [profileName, setProfileName] = useState('');
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bgFileInputRef = useRef<HTMLInputElement | null>(null);
   const activeTab = controlledTab ?? internalTab;
   const setActiveTab = (t: SidebarTabId) => {
     setInternalTab(t);
@@ -128,6 +129,18 @@ export function ControlSidebar({
       if (fileInputRef.current) fileInputRef.current.value = '';
       window.setTimeout(() => setImportStatus(null), 3500);
     }
+  };
+
+  const handlePickBgImage = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onChange({ ...config, bgImageDataUrl: reader.result, bgImagePath: config.bgImagePath || file.name });
+      }
+    };
+    reader.readAsDataURL(file);
+    if (bgFileInputRef.current) bgFileInputRef.current.value = '';
   };
 
   const update = <K extends keyof MonitorConfig>(key: K, value: MonitorConfig[K]) => {
@@ -798,6 +811,19 @@ export function ControlSidebar({
                 <ToggleRow label="Beim Schließen in Tray" checked={config.closeToTray} onChange={(v) => update('closeToTray', v)} />
                 <ToggleRow label="Autostart mit Windows" checked={config.autostartWindows} onChange={(v) => update('autostartWindows', v)} />
                 <ToggleRow label="Als Admin starten (SATA-Temps)" checked={config.requireAdmin} onChange={(v) => update('requireAdmin', v)} />
+                <ToggleRow label="Click-Through-Overlay (F8)" checked={Boolean(config.clickThrough)} onChange={(v) => update('clickThrough', v)} />
+                <ToggleRow label="Auto-Profil bei Spielstart (C++)" checked={Boolean(config.autoGameProfile)} onChange={(v) => update('autoGameProfile', v)} />
+                {config.autoGameProfile && (
+                  <SliderRow
+                    label="Auto-Gaming Schwelle (GPU %)"
+                    value={config.autoGameThresholdPct ?? 45}
+                    min={20}
+                    max={90}
+                    step={5}
+                    unit="%"
+                    onChange={(v) => update('autoGameThresholdPct', v)}
+                  />
+                )}
               </div>
             </div>
           </>
@@ -847,6 +873,8 @@ export function ControlSidebar({
               onToggle={(v) => update('showFpsCard', v)}
             >
               <ToggleRow label="FPS-Oszilloskop" checked={config.showFpsGraph} onChange={(v) => update('showFpsGraph', v)} />
+              <ToggleRow label="Frametime-Graph (ms)" checked={config.showFrametimeGraph !== false} onChange={(v) => update('showFrametimeGraph', v)} />
+              <ToggleRow label="0,1% Low FPS" checked={config.showFpsLow01 !== false} onChange={(v) => update('showFpsLow01', v)} />
               <ToggleRow label="Monitor Hz" checked={config.showMonitorHz} onChange={(v) => update('showMonitorHz', v)} />
               <ToggleRow label="VRAM (MB oben)" checked={config.showVramTop} onChange={(v) => update('showVramTop', v)} />
             </SensorGroup>
@@ -921,6 +949,16 @@ export function ControlSidebar({
               </div>
               <p className="text-[10px] text-zinc-500 leading-relaxed pt-1">
                 In der Windows C++-App werden alle angeschlossenen Festplatten automatisch erkannt und lassen sich dort direkt per Zahnrad einzeln an-/abhaken.
+              </p>
+            </SensorGroup>
+
+            <SensorGroup
+              title="Prozesse"
+              enabled={Boolean(config.showTopProcesses)}
+              onToggle={(v) => update('showTopProcesses', v)}
+            >
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                Zeigt unten die Top-3 Prozesse nach CPU-Last und RAM-Verbrauch an (in der Windows-App live alle 3 s aktualisiert).
               </p>
             </SensorGroup>
           </>
@@ -1039,6 +1077,27 @@ export function ControlSidebar({
                   </div>
                 </div>
               ))}
+            </div>
+
+            <div className="p-3 bg-zinc-950 border border-zinc-800 rounded-md space-y-2 mt-2">
+              <h3 className="text-xs font-semibold text-zinc-200">System-Diagnose (C++)</h3>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono">
+                <div className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800/80 text-zinc-400">
+                  FPS: <span className="text-cyan-300">ETW/RTSS</span>
+                </div>
+                <div className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800/80 text-zinc-400">
+                  GPU: <span className="text-emerald-300">NVML/ADL/LHM</span>
+                </div>
+                <div className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800/80 text-zinc-400">
+                  Admin: <span className={config.requireAdmin ? 'text-emerald-300' : 'text-amber-300'}>{config.requireAdmin ? 'Ein' : 'Auto/Aus'}</span>
+                </div>
+                <div className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800/80 text-zinc-400">
+                  Hotkeys: <span className="text-zinc-200">F8 / F9</span>
+                </div>
+              </div>
+              <p className="text-[10px] text-zinc-500 leading-relaxed">
+                F8 schaltet Click-Through um · F9 startet/stoppt die CSV-Benchmark-Aufnahme in <span className="font-mono text-zinc-300">benchmarks/</span>.
+              </p>
             </div>
           </>
         )}
@@ -1193,6 +1252,63 @@ export function ControlSidebar({
               <SliderRow label="Eckenradius" value={config.cardRadius} min={0} max={28} unit="px" onChange={(v) => update('cardRadius', v)} />
               <SliderRow label="Rahmenstärke" value={config.borderWidth} min={1} max={5} unit="px" onChange={(v) => update('borderWidth', v)} />
               <SliderRow label="Schriftgröße" value={Math.round(config.fontScale * 100)} min={80} max={115} unit="%" onChange={(v) => update('fontScale', v / 100)} />
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800/80 space-y-3">
+              <h3 className="text-xs font-semibold text-zinc-200">Transparenz & Hintergrundbild</h3>
+              <SliderRow
+                label="Fenster-Deckkraft"
+                value={config.windowOpacity ?? 100}
+                min={35}
+                max={100}
+                unit="%"
+                onChange={(v) => update('windowOpacity', v)}
+              />
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-zinc-400">Eigenes Bild (Vorschau)</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => bgFileInputRef.current?.click()}
+                      className="px-2 py-1 text-[10px] font-medium rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition-colors"
+                    >
+                      Bild wählen
+                    </button>
+                    {(config.bgImageDataUrl || config.bgImagePath) && (
+                      <button
+                        type="button"
+                        onClick={() => onChange({ ...config, bgImageDataUrl: '', bgImagePath: '' })}
+                        className="px-2 py-1 text-[10px] font-medium rounded border border-zinc-800 bg-zinc-950 hover:bg-zinc-800 text-zinc-400 hover:text-red-300 transition-colors"
+                      >
+                        Löschen
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  ref={bgFileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/bmp"
+                  className="hidden"
+                  onChange={(e) => handlePickBgImage(e.target.files?.[0])}
+                />
+                <input
+                  type="text"
+                  value={config.bgImagePath ?? ''}
+                  onChange={(e) => update('bgImagePath', e.target.value)}
+                  placeholder="Windows-Pfad z.B. C:\Bilder\wall.png"
+                  className="w-full px-2 py-1 text-[11px] font-mono bg-zinc-950 border border-zinc-800 rounded text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+              <SliderRow
+                label="Bild-Deckkraft"
+                value={config.bgImageOpacity ?? 35}
+                min={0}
+                max={100}
+                unit="%"
+                onChange={(v) => update('bgImageOpacity', v)}
+              />
             </div>
 
             <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">

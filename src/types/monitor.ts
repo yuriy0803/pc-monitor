@@ -129,6 +129,9 @@ export interface MonitorConfig {
   showTempSparkline: boolean;
   showMemClock?: boolean;
   showVoltages?: boolean;
+  showFrametimeGraph?: boolean;
+  showFpsLow01?: boolean;
+  showTopProcesses?: boolean;
 
   // Temperature alerts
   tempAlertsEnabled?: boolean;
@@ -142,6 +145,12 @@ export interface MonitorConfig {
   botCardOrder?: BotCardKey[];
   activeQuickProfile?: QuickProfileId;
 
+  // Appearance (opacity & custom background)
+  windowOpacity?: number;
+  bgImagePath?: string;
+  bgImageDataUrl?: string;
+  bgImageOpacity?: number;
+
   // Windows native app integration
   rememberPosition: boolean;
   snapZone?: string;
@@ -151,8 +160,17 @@ export interface MonitorConfig {
   autostartWindows: boolean;
   startMiniOverlay: boolean;
   requireAdmin: boolean;
+  clickThrough?: boolean;
+  autoGameProfile?: boolean;
+  autoGameThresholdPct?: number;
 
   theme: ColorTheme;
+}
+
+export interface TopProcessEntry {
+  name: string;
+  cpuPct: number;
+  ramMb: number;
 }
 
 export interface TelemetryData {
@@ -184,8 +202,11 @@ export interface TelemetryData {
 
   fps: number;
   fpsLow1: number;
+  fpsLow01?: number;
   fpsAvg?: number;
   fpsHigh?: number;
+  frametimeMs?: number;
+  frametimeHistory?: number[];
   fpsHistory: number[];
 
   boardTempC: number;
@@ -200,6 +221,7 @@ export interface TelemetryData {
   diskReadMbs?: number;
   diskWriteMbs?: number;
   driveUsage: number[];
+  topProcesses?: TopProcessEntry[];
 }
 
 export interface SavedProfile {

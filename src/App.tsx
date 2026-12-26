@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
-import { FolderArchive, Maximize2, PanelRightClose, PanelRightOpen } from 'lucide-react';
+import { Circle, Download, FolderArchive, Maximize2, PanelRightClose, PanelRightOpen, Square } from 'lucide-react';
 import { CodeExplorer } from './components/CodeExplorer';
 import { ControlSidebar, type SidebarTabId } from './components/ControlSidebar';
 import { GuideView } from './components/GuideView';
@@ -8,6 +8,18 @@ import { SensorPanel } from './components/SensorPanel';
 import { DEFAULT_CONFIG, PROFILE_BASELINES, QUICK_PROFILES, SCREENSHOT_TELEMETRY, applyQuickProfile } from './data/defaults';
 import { generateCppProject } from './generators/cppProject';
 import type { ActiveView, MonitorConfig, QuickProfileId, SimProfile, TelemetryData } from './types/monitor';
+
+interface BenchRow {
+  ts: string;
+  fps: number;
+  frametimeMs: number;
+  cpuPct: number;
+  cpuTempC: number;
+  gpuPct: number;
+  gpuTempC: number;
+  vramMb: number;
+  ramPct: number;
+}
 
 const STORAGE_KEY = 'pc-monitor-studio-config-v2';
 
@@ -42,11 +54,18 @@ export default function App() {
   const [showSidebar, setShowSidebar] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<SidebarTabId>('design');
   const [isExporting, setIsExporting] = useState(false);
+  const [isBenchmarking, setIsBenchmarking] = useState(false);
+  const [benchCount, setBenchCount] = useState(0);
+  const benchRowsRef = useRef<BenchRow[]>([]);
 
   // Persist user customizations locally
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+      const toStore: MonitorConfig =
+        (config.bgImageDataUrl?.length ?? 0) > 1_500_000
+          ? { ...config, bgImageDataUrl: '' }
+          : config;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
     } catch {
       // Ignore storage quota issues
     }
@@ -82,6 +101,8 @@ export default function App() {
         const gpuFanRpm = gpuTempC > 52 ? ((gpuTempC - 48) / 40) * config.gpuMaxFanRpm : 0;
         const gpuFanPct = Math.round((gpuFanRpm / Math.max(1, config.gpuMaxFanRpm)) * 100);
         const fps = gpuLoad > 35 ? clamp(60 + gpuLoad * 0.88 + (Math.random() - 0.5) * 12, 30, config.monitorRefreshHz) : 0;
+        const frametimeMs = fps > 0 ? clamp(1000 / fps + (Math.random() - 0.5) * 0.8, 1.0, 120.0) : 0;
+        const nextFrametimeHistory = [...(prev.frametimeHistory ?? new Array(36).fill(0)).slice(1), frametimeMs];
         const ramLoad = clamp(38 + Math.sin(phase * 0.25) * 14 + (Math.random() - 0.5) * 2, 24, 92);
         const ramUsedMb = Math.round((config.ramTotalMb * ramLoad) / 100);
         const down = clamp(120 + Math.abs(Math.sin(phase * 0.9)) * 2800 + Math.random() * 420, 0.2, 65000);
@@ -97,6 +118,13 @@ export default function App() {
         const fpsAvg = nonZeroFps.length
           ? nonZeroFps.reduce((sum, v) => sum + v, 0) / nonZeroFps.length
           : 0;
+        const fpsLow1 = fps > 0 ? Math.max(15, fps - 16 - Math.random() * 8) : 0;
+        const fpsLow01 = fpsLow1 > 0 ? Math.max(10, fpsLow1 - 12 - Math.random() * 9) : 0;
+        const topProcesses = [
+          { name: fps > 20 ? 'Cyberpunk2077.exe' : 'System', cpuPct: Number((cpuLoad * 0.68).toFixed(1)), ramMb: Math.round(ramUsedMb * 0.52) },
+          { name: 'Discord.exe', cpuPct: Number(clamp(cpuLoad * 0.08 + 1.1, 0.4, 12).toFixed(1)), ramMb: 840 },
+          { name: 'chrome.exe', cpuPct: Number(clamp(cpuLoad * 0.06 + 0.8, 0.3, 18).toFixed(1)), ramMb: 1580 },
+        ];
 
         return {
           ...prev,
@@ -127,9 +155,12 @@ export default function App() {
           ramFreeMb: Math.max(0, config.ramTotalMb - ramUsedMb),
 
           fps,
-          fpsLow1: fps > 0 ? Math.max(15, fps - 16 - Math.random() * 8) : 0,
+          fpsLow1,
+          fpsLow01,
           fpsAvg,
           fpsHigh,
+          frametimeMs,
+          frametimeHistory: nextFrametimeHistory,
           fpsHistory: nextFpsHistory,
 
           boardTempC: clamp(30 + cpuLoad * 0.14, 28, 52),
@@ -141,6 +172,7 @@ export default function App() {
           diskReadMbs,
           diskWriteMbs,
           driveUsage: config.drives.map((d) => d.usedPercent),
+          topProcesses,
         };
       });
     }, Math.max(350, config.refreshMs));
@@ -166,6 +198,58 @@ export default function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isFullscreen]);
+
+  // Record telemetry rows while benchmarking
+  useEffect(() => {
+    if (!isBenchmarking) return;
+    const d = new Date();
+    const row: BenchRow = {
+      ts: d.toISOString(),
+      fps: telemetry.fps,
+      frametimeMs: telemetry.frametimeMs ?? (telemetry.fps > 0 ? 1000 / telemetry.fps : 0),
+      cpuPct: telemetry.cpuLoad,
+      cpuTempC: telemetry.cpuTempC,
+      gpuPct: telemetry.gpuLoad,
+      gpuTempC: telemetry.gpuTempC,
+      vramMb: telemetry.gpuVramUsedMb,
+      ramPct: telemetry.ramLoad,
+    };
+    benchRowsRef.current.push(row);
+    setBenchCount(benchRowsRef.current.length);
+  }, [isBenchmarking, telemetry]);
+
+  const exportBenchmarkCsv = useCallback(() => {
+    const rows = benchRowsRef.current;
+    if (rows.length === 0) return;
+    const header = 'timestamp,fps,frametime_ms,cpu_pct,cpu_temp_c,gpu_pct,gpu_temp_c,vram_mb,ram_pct';
+    const body = rows.map((r) =>
+      `${r.ts},${r.fps.toFixed(1)},${r.frametimeMs.toFixed(2)},${r.cpuPct.toFixed(1)},${r.cpuTempC.toFixed(1)},${r.gpuPct.toFixed(1)},${r.gpuTempC.toFixed(1)},${Math.round(r.vramMb)},${r.ramPct.toFixed(1)}`
+    );
+    const csv = [header, ...body].join('\n');
+    const now = new Date();
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const fname = `benchmark_${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}.csv`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fname;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const toggleBenchmark = useCallback(() => {
+    if (isBenchmarking) {
+      setIsBenchmarking(false);
+      if (benchRowsRef.current.length > 0) {
+        exportBenchmarkCsv();
+      }
+    } else {
+      benchRowsRef.current = [];
+      setBenchCount(0);
+      setIsBenchmarking(true);
+    }
+  }, [isBenchmarking, exportBenchmarkCsv]);
 
   const generatedFiles = useMemo(() => generateCppProject(config), [config]);
 
@@ -287,6 +371,39 @@ export default function App() {
                   })}
                 </div>
                 <button
+                  type="button"
+                  onClick={toggleBenchmark}
+                  title="Benchmark-Aufnahme starten / stoppen und als CSV exportieren (C++: F9)"
+                  className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium border rounded transition-colors whitespace-nowrap ${
+                    isBenchmarking
+                      ? 'bg-rose-500/20 border-rose-500/50 text-rose-300 hover:bg-rose-500/30'
+                      : 'text-slate-300 hover:text-slate-100 bg-slate-900/80 hover:bg-slate-800 border-slate-800'
+                  }`}
+                >
+                  {isBenchmarking ? (
+                    <>
+                      <Square size={11} className="fill-rose-400 text-rose-400" />
+                      <span className="font-mono tabular-nums">Stop ({benchCount})</span>
+                    </>
+                  ) : (
+                    <>
+                      <Circle size={11} className="text-rose-400" />
+                      <span className="hidden sm:inline">CSV-Log</span>
+                    </>
+                  )}
+                </button>
+                {!isBenchmarking && benchCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={exportBenchmarkCsv}
+                    title="Letztes Benchmark als CSV herunterladen"
+                    className="flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 rounded transition-colors whitespace-nowrap"
+                  >
+                    <Download size={12} />
+                    <span className="hidden md:inline">{benchCount}</span>
+                  </button>
+                )}
+                <button
                   onClick={() => setIsFullscreen(true)}
                   className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-slate-100 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded transition-colors whitespace-nowrap"
                 >
@@ -310,6 +427,7 @@ export default function App() {
                 config={config}
                 telemetry={telemetry}
                 isFullscreen={isFullscreen}
+                isBenchmarking={isBenchmarking}
                 onExitFullscreen={() => setIsFullscreen(false)}
                 onConfigChange={setConfig}
                 onOpenSettings={() => {

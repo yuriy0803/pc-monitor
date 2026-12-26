@@ -9,6 +9,7 @@ interface SensorPanelProps {
   config: MonitorConfig;
   telemetry: TelemetryData;
   isFullscreen?: boolean;
+  isBenchmarking?: boolean;
   onExitFullscreen?: () => void;
   onOpenSettings?: () => void;
   onConfigChange?: (next: MonitorConfig) => void;
@@ -812,6 +813,59 @@ function TempSparkline({ history, color }: { history: number[]; color: string })
   );
 }
 
+function FrametimeSparkline({
+  history,
+  currentMs,
+  accentColor,
+  warnColor,
+  critColor,
+  mutedColor,
+}: {
+  history: number[];
+  currentMs: number;
+  accentColor: string;
+  warnColor: string;
+  critColor: string;
+  mutedColor: string;
+}) {
+  const uid = useId().replace(/:/g, '');
+  const vals = history && history.length >= 2 ? history : [0, 0];
+  const width = 260;
+  const height = 28;
+  const peak = Math.max(16.7, ...vals);
+  const maxY = Math.max(25, peak * 1.18);
+  const lineColor = currentMs > 33 ? critColor : currentMs > 16.7 ? warnColor : accentColor;
+  const coords = vals.map((v, i) => ({
+    x: (i / Math.max(1, vals.length - 1)) * width,
+    y: height - Math.min(1, Math.max(0, v) / maxY) * (height - 4) - 2,
+  }));
+  const line = buildSmoothPath(coords);
+  const area = `${line} L ${width} ${height} L 0 ${height} Z`;
+  const ref16 = height - Math.min(1, 16.67 / maxY) * (height - 4) - 2;
+
+  return (
+    <div className="flex items-center gap-2.5 h-[32px] px-2.5 rounded-lg" style={{ backgroundColor: 'rgba(255,255,255,0.03)' }}>
+      <span className="font-mono text-[12px] tracking-wide whitespace-nowrap shrink-0" style={{ color: mutedColor }}>
+        FT
+      </span>
+      <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="flex-1 min-w-0">
+        <defs>
+          <linearGradient id={`ft-${uid}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={lineColor} stopOpacity="0.32" />
+            <stop offset="100%" stopColor={lineColor} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <line x1="0" y1={ref16} x2={width} y2={ref16} stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" />
+        <path d={area} fill={`url(#ft-${uid})`} />
+        <path d={line} fill="none" stroke={lineColor} strokeWidth="1.9" strokeLinecap="round" />
+      </svg>
+      <span className="font-mono tabular-nums text-[13px] font-semibold whitespace-nowrap shrink-0" style={{ color: currentMs > 0 ? lineColor : mutedColor }}>
+        {currentMs > 0 ? `${currentMs.toFixed(1)} ms` : '0.0 ms'}
+      </span>
+    </div>
+  );
+}
+
 function formatNetSpeed(kbs: number): { value: string; unit: string } {
   if (kbs >= 1024) {
     return { value: (kbs / 1024).toFixed(1), unit: 'MB/s' };
@@ -823,6 +877,7 @@ export function SensorPanel({
   config,
   telemetry,
   isFullscreen = false,
+  isBenchmarking = false,
   onExitFullscreen,
   onOpenSettings,
   onConfigChange,
@@ -1056,11 +1111,14 @@ export function SensorPanel({
 
   const displayFont = isModern ? '"Outfit", system-ui, sans-serif' : '"DM Sans", system-ui, sans-serif';
 
+  const panelOpacity = Math.max(0.35, Math.min(1, (config.windowOpacity ?? 100) / 100));
+  const bgImgOpacity = Math.max(0, Math.min(1, (config.bgImageOpacity ?? 35) / 100));
+
   if (config.startMiniOverlay) {
     const gpuFanPctVal = telemetry.gpuFanPct ?? Math.round((telemetry.gpuFanRpm / Math.max(1, config.gpuMaxFanRpm)) * 100);
     return (
       <div className={`relative flex items-center justify-center ${isFullscreen ? 'fixed inset-0 z-50 bg-black' : 'w-full h-full p-6'}`}>
-        <div className="flex flex-col items-center gap-4 w-full max-w-[960px]">
+        <div className="flex flex-col items-center gap-4 w-full max-w-[960px]" style={{ opacity: panelOpacity }}>
           <div
             className="w-full px-7 py-4 flex items-center justify-between gap-6 shadow-2xl font-mono tabular-nums"
             style={cardStyle}
@@ -1072,6 +1130,16 @@ export function SensorPanel({
               <span className="text-xs font-sans font-semibold tracking-wider uppercase" style={{ color: theme.textMuted }}>
                 FPS
               </span>
+              {isBenchmarking && (
+                <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/40">
+                  REC
+                </span>
+              )}
+              {config.clickThrough && (
+                <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">
+                  F8
+                </span>
+              )}
             </div>
             <div className="h-7 w-px bg-white/10" />
             <div className="flex items-center gap-2 shrink-0">
@@ -1133,6 +1201,7 @@ export function SensorPanel({
           backgroundColor: theme.background,
           border: isFullscreen ? 'none' : '1px solid rgba(255,255,255,0.08)',
           borderRadius: isFullscreen ? 0 : '12px',
+          opacity: panelOpacity,
         }}
       >
         <div
@@ -1156,6 +1225,24 @@ export function SensorPanel({
             fontFamily: '"DM Sans", system-ui, sans-serif',
           }}
         >
+          {/* Optional custom background image */}
+          {config.bgImageDataUrl && bgImgOpacity > 0 && (
+            <img
+              src={config.bgImageDataUrl}
+              alt=""
+              aria-hidden="true"
+              className="pointer-events-none select-none"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                opacity: bgImgOpacity,
+                zIndex: 0,
+              }}
+            />
+          )}
           {/* Floating Settings Gear fallback when FPS card is hidden */}
           {!config.showFpsCard && (
             <button
@@ -1210,6 +1297,8 @@ export function SensorPanel({
             <div
               key="row-top"
               style={{
+                position: 'relative',
+                zIndex: 1,
                 display: 'grid',
                 gridTemplateColumns:
                   topCount === 2 ? (config.swapTopRow ? '1.08fr 0.92fr' : '0.92fr 1.08fr') : '1fr',
@@ -1325,7 +1414,7 @@ export function SensorPanel({
                     gap: '28px',
                   }}
                 >
-                  <div className="flex flex-col justify-center shrink-0" style={{ minWidth: '280px' }}>
+                  <div className="flex flex-col justify-center shrink-0" style={{ minWidth: '300px' }}>
                     <div className="flex items-baseline gap-3">
                       <span
                         className="font-bold tabular-nums leading-none"
@@ -1351,6 +1440,30 @@ export function SensorPanel({
                       >
                         FPS
                       </span>
+                      {isBenchmarking && (
+                        <span
+                          className="self-center px-2 py-0.5 rounded font-mono text-[13px] font-bold tracking-wider"
+                          style={{
+                            backgroundColor: 'rgba(244, 63, 94, 0.22)',
+                            border: '1px solid rgba(244, 63, 94, 0.6)',
+                            color: '#fb7185',
+                          }}
+                        >
+                          REC
+                        </span>
+                      )}
+                      {config.clickThrough && (
+                        <span
+                          className="self-center px-2 py-0.5 rounded font-mono text-[11px] font-semibold tracking-wide whitespace-nowrap"
+                          style={{
+                            backgroundColor: 'rgba(34, 211, 238, 0.16)',
+                            border: '1px solid rgba(34, 211, 238, 0.5)',
+                            color: '#67e8f9',
+                          }}
+                        >
+                          F8
+                        </span>
+                      )}
                     </div>
 
                     {(config.showMonitorHz || config.showVramTop || telemetry.fpsLow1 > 0 || (telemetry.fpsHigh ?? 0) > 0) && (
@@ -1372,9 +1485,10 @@ export function SensorPanel({
                           const nz = telemetry.fpsHistory.filter((v) => v > 0);
                           const highVal = telemetry.fpsHigh ?? (nz.length ? Math.max(...nz) : 0);
                           const avgVal = telemetry.fpsAvg ?? (nz.length ? nz.reduce((a, b) => a + b, 0) / nz.length : 0);
+                          const low01Val = telemetry.fpsLow01 ?? (telemetry.fpsLow1 > 0 ? Math.max(1, telemetry.fpsLow1 * 0.84) : 0);
                           if (highVal <= 0 && avgVal <= 0 && telemetry.fpsLow1 <= 0) return null;
                           return (
-                            <div className="flex items-center gap-3 text-[15px] leading-none">
+                            <div className="flex items-center gap-2.5 text-[14px] leading-none whitespace-nowrap">
                               <span>
                                 <span style={{ color: theme.textMuted }}>MAX </span>
                                 <span style={{ color: theme.barGood }}>{Math.round(highVal)}</span>
@@ -1393,6 +1507,15 @@ export function SensorPanel({
                                   </span>
                                 </>
                               )}
+                              {config.showFpsLow01 !== false && low01Val > 0 && (
+                                <>
+                                  <span aria-hidden="true" style={{ color: theme.textMuted }}>·</span>
+                                  <span>
+                                    <span style={{ color: theme.textMuted }}>0.1% </span>
+                                    <span style={{ color: theme.barCrit }}>{Math.round(low01Val)}</span>
+                                  </span>
+                                </>
+                              )}
                             </div>
                           );
                         })()}
@@ -1400,16 +1523,30 @@ export function SensorPanel({
                     )}
                   </div>
 
-                  {config.showFpsGraph && (
-                    <div className="flex-1 h-full py-0.5 min-w-0">
-                      <FpsGraph
-                        history={telemetry.fpsHistory}
-                        maxValue={config.monitorRefreshHz >= 144 ? config.monitorRefreshHz : 100}
-                        accentColor={theme.fpsColor}
-                        mutedColor={theme.textMuted}
-                        cardBorder={theme.cardBorder}
-                        designStyle={designStyle}
-                      />
+                  {(config.showFpsGraph || config.showFrametimeGraph !== false) && (
+                    <div className="flex-1 h-full py-0.5 min-w-0 flex flex-col gap-1.5">
+                      {config.showFpsGraph && (
+                        <div className="flex-1 min-h-0">
+                          <FpsGraph
+                            history={telemetry.fpsHistory}
+                            maxValue={config.monitorRefreshHz >= 144 ? config.monitorRefreshHz : 100}
+                            accentColor={theme.fpsColor}
+                            mutedColor={theme.textMuted}
+                            cardBorder={theme.cardBorder}
+                            designStyle={designStyle}
+                          />
+                        </div>
+                      )}
+                      {config.showFrametimeGraph !== false && (
+                        <FrametimeSparkline
+                          history={telemetry.frametimeHistory ?? []}
+                          currentMs={telemetry.frametimeMs ?? (telemetry.fps > 0 ? 1000 / telemetry.fps : 0)}
+                          accentColor={theme.gaugeAccent}
+                          warnColor={theme.barWarn}
+                          critColor={theme.barCrit}
+                          mutedColor={theme.textMuted}
+                        />
+                      )}
                     </div>
                   )}
 
@@ -1439,6 +1576,8 @@ export function SensorPanel({
             <div
               key="row-mid"
               style={{
+                position: 'relative',
+                zIndex: 1,
                 display: 'grid',
                 gridTemplateColumns: `repeat(${midCount}, 1fr)`,
                 gap: `${gap}px`,
@@ -1800,6 +1939,8 @@ export function SensorPanel({
             <div
               key="row-bot"
               style={{
+                position: 'relative',
+                zIndex: 1,
                 display: 'grid',
                 gridTemplateColumns:
                   visibleKeys.length === 3
@@ -2104,6 +2245,45 @@ export function SensorPanel({
             }
             return null;
           })}
+
+          {config.showTopProcesses && (telemetry.topProcesses?.length ?? 0) > 0 && (
+            <div
+              style={{
+                ...cardStyle,
+                position: 'relative',
+                zIndex: 1,
+                height: '58px',
+                flexShrink: 0,
+                padding: '0 28px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '24px',
+              }}
+            >
+              <span
+                className="font-sans font-semibold tracking-wider uppercase whitespace-nowrap shrink-0"
+                style={{ color: theme.textMuted, fontSize: `${Math.round(16 * fScale)}px` }}
+              >
+                Top-Prozesse
+              </span>
+              <div className="flex-1 flex items-center justify-around gap-8 min-w-0 font-mono tabular-nums">
+                {(telemetry.topProcesses ?? []).slice(0, 3).map((proc, idx) => (
+                  <div key={`${proc.name}-${idx}`} className="flex items-center gap-3 min-w-0">
+                    <span className="truncate font-semibold" style={{ color: theme.textPrimary, fontSize: `${Math.round(19 * fScale)}px` }}>
+                      {proc.name}
+                    </span>
+                    <span className="whitespace-nowrap" style={{ color: theme.gaugeAccent, fontSize: `${Math.round(18 * fScale)}px` }}>
+                      {proc.cpuPct.toFixed(1)}%
+                    </span>
+                    <span className="whitespace-nowrap" style={{ color: theme.textMuted, fontSize: `${Math.round(17 * fScale)}px` }}>
+                      {proc.ramMb >= 1024 ? `${(proc.ramMb / 1024).toFixed(1)} GB` : `${Math.round(proc.ramMb)} MB`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -308,6 +308,9 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   showTempSparkline: true,
   showMemClock: true,
   showVoltages: true,
+  showFrametimeGraph: true,
+  showFpsLow01: true,
+  showTopProcesses: false,
 
   tempAlertsEnabled: true,
   tempAlertHighlight: true,
@@ -319,12 +322,20 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   botCardOrder: ['ram', 'net', 'storage'],
   activeQuickProfile: 'standard',
 
+  windowOpacity: 100,
+  bgImagePath: '',
+  bgImageDataUrl: '',
+  bgImageOpacity: 35,
+
   rememberPosition: true,
   enableTrayIcon: true,
   closeToTray: true,
   autostartWindows: false,
   startMiniOverlay: false,
   requireAdmin: false,
+  clickThrough: false,
+  autoGameProfile: false,
+  autoGameThresholdPct: 45,
 
   theme: COLOR_THEMES[0],
 };
@@ -471,6 +482,9 @@ export const SCREENSHOT_TELEMETRY: TelemetryData = {
 
   fps: 0,
   fpsLow1: 0,
+  fpsLow01: 0,
+  frametimeMs: 0,
+  frametimeHistory: new Array(36).fill(0),
   fpsHistory: [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -489,6 +503,11 @@ export const SCREENSHOT_TELEMETRY: TelemetryData = {
   diskReadMbs: 14.2,
   diskWriteMbs: 3.6,
   driveUsage: [37, 61, 34, 0],
+  topProcesses: [
+    { name: 'System', cpuPct: 1.8, ramMb: 192 },
+    { name: 'chrome.exe', cpuPct: 1.4, ramMb: 1420 },
+    { name: 'Discord.exe', cpuPct: 0.9, ramMb: 485 },
+  ],
 };
 
 export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryData> = {
@@ -545,6 +564,13 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     ramFreeMb: 11669,
     fps: 142,
     fpsLow1: 118,
+    fpsLow01: 96,
+    frametimeMs: 7.0,
+    frametimeHistory: [
+      7.4, 7.1, 6.9, 7.2, 7.0, 6.8, 7.3, 7.6, 8.2, 7.1, 6.9, 7.0,
+      7.2, 6.8, 7.1, 7.5, 7.2, 7.0, 6.9, 7.3, 7.9, 7.1, 6.8, 6.9,
+      7.2, 7.4, 7.0, 6.9, 7.1, 7.5, 8.4, 7.0, 6.9, 7.1, 6.9, 7.0,
+    ],
     fpsHistory: [
       128, 134, 138, 141, 139, 144, 142, 136, 131, 140, 143, 142, 138, 144, 141,
       137, 139, 142, 144, 140, 135, 141, 143, 144, 138, 139, 142, 140, 136, 143,
@@ -559,6 +585,11 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     netHistoryUp: [180, 205, 190, 220, 240, 198, 210, 230, 195, 225, 212, 208, 218, 222, 205, 215],
     diskReadMbs: 248.5,
     diskWriteMbs: 62.4,
+    topProcesses: [
+      { name: 'Cyberpunk2077.exe', cpuPct: 38.4, ramMb: 11240 },
+      { name: 'Discord.exe', cpuPct: 3.1, ramMb: 840 },
+      { name: 'chrome.exe', cpuPct: 2.2, ramMb: 1680 },
+    ],
   },
   stress: {
     ...SCREENSHOT_TELEMETRY,
@@ -584,6 +615,13 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     ramFreeMb: 3565,
     fps: 112,
     fpsLow1: 88,
+    fpsLow01: 71,
+    frametimeMs: 8.9,
+    frametimeHistory: [
+      8.5, 8.8, 9.1, 8.6, 9.4, 8.9, 8.7, 9.5, 9.2, 8.8, 8.9, 9.3,
+      9.0, 8.7, 9.1, 9.3, 8.9, 8.8, 9.6, 9.1, 8.8, 8.9, 9.2, 9.4,
+      9.0, 8.9, 9.3, 9.1, 8.8, 9.0, 9.2, 8.9, 8.7, 9.1, 9.0, 8.9,
+    ],
     fpsHistory: [
       118, 114, 110, 116, 108, 112, 115, 106, 109, 114, 112, 107, 111, 115, 110,
       108, 112, 113, 105, 110, 114, 112, 109, 107, 111, 113, 110, 112, 108, 114,
@@ -596,6 +634,11 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     netPingMs: 38,
     netHistoryDown: [35000, 41000, 44000, 49000, 46000, 51000, 48000, 45000, 47000, 50000, 49500, 46800, 48200, 47400, 49100, 48200],
     netHistoryUp: [7800, 8200, 9100, 8800, 9600, 9400, 8900, 9200, 9500, 9800, 9100, 9300, 9400, 9200, 9500, 9410],
+    topProcesses: [
+      { name: 'FurMark.exe', cpuPct: 49.2, ramMb: 4210 },
+      { name: 'Cinebench.exe', cpuPct: 46.8, ramMb: 18900 },
+      { name: 'obs64.exe', cpuPct: 2.9, ramMb: 1620 },
+    ],
   },
 };
 
@@ -663,6 +706,9 @@ show_gpu_fan_pct=${config.showGpuFanPct ? 1 : 0}
 show_temp_sparkline=${config.showTempSparkline ? 1 : 0}
 show_mem_clock=${config.showMemClock !== false ? 1 : 0}
 show_voltages=${config.showVoltages !== false ? 1 : 0}
+show_frametime_graph=${config.showFrametimeGraph !== false ? 1 : 0}
+show_fps_low01=${config.showFpsLow01 !== false ? 1 : 0}
+show_top_processes=${config.showTopProcesses ? 1 : 0}
 swap_top_row=${config.swapTopRow ? 1 : 0}
 swap_mid_row=${config.swapMidRow ? 1 : 0}
 row_order=${(config.rowOrder ?? ['top', 'mid', 'bot']).join(',')}
@@ -674,6 +720,8 @@ border_width=${config.borderWidth}
 bar_style=${config.barStyle}
 padding_scale=${config.paddingScale.toFixed(2)}
 font_scale=${config.fontScale.toFixed(2)}
+bg_image_path=${config.bgImagePath ?? ''}
+bg_image_opacity=${config.bgImageOpacity ?? 35}
 
 [Hardware]
 ; auto_detect=1 erkennt CPU, GPU, VRAM, RAM, Mainboard, Hz, IP und ALLE Laufwerke automatisch!
@@ -731,6 +779,10 @@ close_to_tray=${config.closeToTray ? 1 : 0}
 autostart=${config.autostartWindows ? 1 : 0}
 mini_overlay=${config.startMiniOverlay ? 1 : 0}
 require_admin=${config.requireAdmin ? 1 : 0}
+click_through=${config.clickThrough ? 1 : 0}
+auto_game_profile=${config.autoGameProfile ? 1 : 0}
+auto_game_threshold_pct=${config.autoGameThresholdPct ?? 45}
+window_opacity=${config.windowOpacity ?? 100}
 
 [Sensors]
 ; Optional: LibreHardwareMonitor Remote Web Server (für exakte Ryzen/Radeon Temperaturen & Lüfter)
@@ -814,6 +866,11 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'show_temp_sparkline') { next.showTempSparkline = toBool(val); applied++; }
       else if (key === 'show_mem_clock') { next.showMemClock = toBool(val); applied++; }
       else if (key === 'show_voltages') { next.showVoltages = toBool(val); applied++; }
+      else if (key === 'show_frametime_graph') { next.showFrametimeGraph = toBool(val); applied++; }
+      else if (key === 'show_fps_low01') { next.showFpsLow01 = toBool(val); applied++; }
+      else if (key === 'show_top_processes') { next.showTopProcesses = toBool(val); applied++; }
+      else if (key === 'bg_image_path') { next.bgImagePath = val; applied++; }
+      else if (key === 'bg_image_opacity') { next.bgImageOpacity = Math.max(0, Math.min(100, Math.round(toNum(val, 35)))); applied++; }
       else if (key === 'swap_top_row') { next.swapTopRow = toBool(val); applied++; }
       else if (key === 'swap_mid_row') { next.swapMidRow = toBool(val); applied++; }
       else if (key === 'row_order') {
@@ -901,6 +958,10 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'autostart') { next.autostartWindows = toBool(val); applied++; }
       else if (key === 'mini_overlay') { next.startMiniOverlay = toBool(val); applied++; }
       else if (key === 'require_admin') { next.requireAdmin = toBool(val); applied++; }
+      else if (key === 'click_through') { next.clickThrough = toBool(val); applied++; }
+      else if (key === 'auto_game_profile') { next.autoGameProfile = toBool(val); applied++; }
+      else if (key === 'auto_game_threshold_pct') { next.autoGameThresholdPct = Math.max(20, Math.min(95, Math.round(toNum(val, 45)))); applied++; }
+      else if (key === 'window_opacity') { next.windowOpacity = Math.max(35, Math.min(100, Math.round(toNum(val, 100)))); applied++; }
     }
   }
 
