@@ -170,6 +170,16 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   showNetUp: true,
   showDriveNames: true,
   showDriveTemps: true,
+  showDriveIo: true,
+  showGpuFanPct: true,
+  showTempSparkline: true,
+
+  rememberPosition: true,
+  enableTrayIcon: true,
+  closeToTray: true,
+  autostartWindows: false,
+  startMiniOverlay: false,
+  requireAdmin: false,
 
   theme: COLOR_THEMES[0],
 };
@@ -181,6 +191,7 @@ export const SCREENSHOT_TELEMETRY: TelemetryData = {
   cpuClockMhz: 5050,
   cpuFanRpm: 2419,
   cpuPeakTempC: 48,
+  cpuTempHistory: [38, 39, 40, 39, 41, 42, 40, 41, 43, 41, 40, 42, 41, 40, 41, 41],
 
   gpuLoad: 16,
   gpuPowerW: 80.0,
@@ -188,8 +199,10 @@ export const SCREENSHOT_TELEMETRY: TelemetryData = {
   gpuHotspotC: 59,
   gpuClockMhz: 1461,
   gpuFanRpm: 0,
+  gpuFanPct: 0,
   gpuVramUsedMb: 2331,
   gpuPeakTempC: 56,
+  gpuTempHistory: [46, 47, 48, 48, 49, 50, 49, 50, 51, 50, 51, 52, 51, 50, 51, 51],
 
   ramLoad: 33,
   ramUsedMb: 10683,
@@ -212,6 +225,8 @@ export const SCREENSHOT_TELEMETRY: TelemetryData = {
   netHistoryDown: [0.1, 0.2, 0.3, 0.2, 0.5, 0.2, 0.1, 0.2, 0.4, 0.3, 0.2, 0.2, 0.1, 0.2, 0.3, 0.2],
   netHistoryUp: [0.1, 0.1, 0.2, 0.1, 0.1, 0.2, 0.1, 0.1, 0.1, 0.2, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1],
 
+  diskReadMbs: 14.2,
+  diskWriteMbs: 3.6,
   driveUsage: [37, 61, 34, 0],
 };
 
@@ -250,14 +265,17 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     cpuClockMhz: 5050,
     cpuFanRpm: 1780,
     cpuPeakTempC: 72,
+    cpuTempHistory: [54, 58, 62, 61, 65, 67, 64, 68, 69, 66, 67, 70, 68, 66, 67, 67],
     gpuLoad: 96,
     gpuPowerW: 318.4,
     gpuTempC: 69,
     gpuHotspotC: 83,
     gpuClockMhz: 2540,
     gpuFanRpm: 1940,
+    gpuFanPct: 65,
     gpuVramUsedMb: 14820,
     gpuPeakTempC: 71,
+    gpuTempHistory: [58, 60, 63, 65, 66, 68, 67, 69, 70, 68, 69, 71, 69, 68, 69, 69],
     ramLoad: 64,
     ramUsedMb: 20744,
     ramFreeMb: 11669,
@@ -275,6 +293,8 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     netPingMs: 22,
     netHistoryDown: [1200, 1500, 1800, 1400, 2100, 1950, 1620, 1780, 2240, 1890, 1740, 1920, 1840, 2050, 1790, 1840],
     netHistoryUp: [180, 205, 190, 220, 240, 198, 210, 230, 195, 225, 212, 208, 218, 222, 205, 215],
+    diskReadMbs: 248.5,
+    diskWriteMbs: 62.4,
   },
   stress: {
     ...SCREENSHOT_TELEMETRY,
@@ -370,6 +390,9 @@ show_net_down=${config.showNetDown ? 1 : 0}
 show_net_up=${config.showNetUp ? 1 : 0}
 show_drive_names=${config.showDriveNames ? 1 : 0}
 show_drive_temps=${config.showDriveTemps ? 1 : 0}
+show_drive_io=${config.showDriveIo ? 1 : 0}
+show_gpu_fan_pct=${config.showGpuFanPct ? 1 : 0}
+show_temp_sparkline=${config.showTempSparkline ? 1 : 0}
 hidden_drives=${config.drives.filter((d) => d.enabled === false).map((d) => d.label.replace(/\\+$/, '')).join(',')}
 card_radius=${config.cardRadius}
 border_width=${config.borderWidth}
@@ -419,10 +442,166 @@ bar_crit=${config.theme.barCrit}
 net_down=${config.theme.netDown}
 net_up=${config.theme.netUp}
 
+[Windows]
+remember_position=${config.rememberPosition ? 1 : 0}
+window_x=-1
+window_y=-1
+enable_tray=${config.enableTrayIcon ? 1 : 0}
+close_to_tray=${config.closeToTray ? 1 : 0}
+autostart=${config.autostartWindows ? 1 : 0}
+mini_overlay=${config.startMiniOverlay ? 1 : 0}
+require_admin=${config.requireAdmin ? 1 : 0}
+
 [Sensors]
 ; Optional: LibreHardwareMonitor Remote Web Server (für exakte Ryzen/Radeon Temperaturen & Lüfter)
 lhm_http_enabled=1
 lhm_host=127.0.0.1
 lhm_port=8085
 `;
+}
+
+export function parseConfigIni(iniText: string, base: MonitorConfig): { config: MonitorConfig; appliedKeys: number } {
+  const next: MonitorConfig = {
+    ...base,
+    theme: { ...base.theme },
+    drives: base.drives.map((d) => ({ ...d })),
+  };
+  let section = '';
+  let applied = 0;
+  let hiddenList: string[] | null = null;
+
+  const toBool = (v: string) => v === '1' || v.toLowerCase() === 'true';
+  const toNum = (v: string, fallback: number) => {
+    const n = Number(v.replace(',', '.'));
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const isHex = (v: string) => /^#[0-9a-fA-F]{6}$/.test(v);
+
+  for (const rawLine of iniText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(';') || line.startsWith('#')) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      section = line.slice(1, -1).trim();
+      continue;
+    }
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim().toLowerCase();
+    const val = line.slice(eq + 1).trim();
+
+    if (section === 'Window') {
+      if (key === 'title') { next.windowTitle = val; applied++; }
+      else if (key === 'width') { next.width = Math.max(400, Math.min(7680, Math.round(toNum(val, next.width)))); applied++; }
+      else if (key === 'height') { next.height = Math.max(240, Math.min(4320, Math.round(toNum(val, next.height)))); applied++; }
+      else if (key === 'scale_mode' && (val === 'fit' || val === 'stretch')) { next.scaleMode = val; applied++; }
+      else if (key === 'borderless') { next.borderless = toBool(val); applied++; }
+      else if (key === 'always_on_top') { next.alwaysOnTop = toBool(val); applied++; }
+      else if (key === 'fullscreen') { next.fullscreenOnStart = toBool(val); applied++; }
+      else if (key === 'refresh_ms') { next.refreshMs = Math.max(250, Math.min(5000, Math.round(toNum(val, next.refreshMs)))); applied++; }
+    } else if (section === 'Layout') {
+      if (key === 'mode' && (val === 'classic' || val === 'enhanced')) { next.layoutMode = val; applied++; }
+      else if (key === 'bar_style' && (val === 'glossy' || val === 'flat' || val === 'segmented')) { next.barStyle = val; applied++; }
+      else if (key === 'show_icons') { next.showIcons = toBool(val); applied++; }
+      else if (key === 'show_fps_graph') { next.showFpsGraph = toBool(val); applied++; }
+      else if (key === 'show_net_sparkline') { next.showNetSparkline = toBool(val); applied++; }
+      else if (key === 'show_peak_values') { next.showPeakValues = toBool(val); applied++; }
+      else if (key === 'show_vram_bar') { next.showVramBar = toBool(val); applied++; }
+      else if (key === 'show_seconds') { next.showSeconds = toBool(val); applied++; }
+      else if (key === 'hide_ip') { next.hideIp = toBool(val); applied++; }
+      else if (key === 'show_clock_card') { next.showClockCard = toBool(val); applied++; }
+      else if (key === 'show_fps_card') { next.showFpsCard = toBool(val); applied++; }
+      else if (key === 'show_cpu_card') { next.showCpuCard = toBool(val); applied++; }
+      else if (key === 'show_gpu_card') { next.showGpuCard = toBool(val); applied++; }
+      else if (key === 'show_ram_card') { next.showRamCard = toBool(val); applied++; }
+      else if (key === 'show_network_card') { next.showNetworkCard = toBool(val); applied++; }
+      else if (key === 'show_storage_card') { next.showStorageCard = toBool(val); applied++; }
+      else if (key === 'show_clock_date') { next.showClockDate = toBool(val); applied++; }
+      else if (key === 'show_volume') { next.showVolume = toBool(val); applied++; }
+      else if (key === 'show_motherboard') { next.showMotherboard = toBool(val); applied++; }
+      else if (key === 'show_board_temp') { next.showBoardTemp = toBool(val); applied++; }
+      else if (key === 'show_monitor_hz') { next.showMonitorHz = toBool(val); applied++; }
+      else if (key === 'show_vram_top') { next.showVramTop = toBool(val); applied++; }
+      else if (key === 'show_cpu_power') { next.showCpuPower = toBool(val); applied++; }
+      else if (key === 'show_cpu_temp') { next.showCpuTemp = toBool(val); applied++; }
+      else if (key === 'show_cpu_clock') { next.showCpuClock = toBool(val); applied++; }
+      else if (key === 'show_cpu_fan') { next.showCpuFan = toBool(val); applied++; }
+      else if (key === 'show_gpu_power') { next.showGpuPower = toBool(val); applied++; }
+      else if (key === 'show_gpu_temp') { next.showGpuTemp = toBool(val); applied++; }
+      else if (key === 'show_gpu_clock') { next.showGpuClock = toBool(val); applied++; }
+      else if (key === 'show_gpu_fan') { next.showGpuFan = toBool(val); applied++; }
+      else if (key === 'show_gpu_fan_pct') { next.showGpuFanPct = toBool(val); applied++; }
+      else if (key === 'show_temp_sparkline') { next.showTempSparkline = toBool(val); applied++; }
+      else if (key === 'show_ram_spec') { next.showRamSpec = toBool(val); applied++; }
+      else if (key === 'show_ram_used_free') { next.showRamUsedFree = toBool(val); applied++; }
+      else if (key === 'show_net_ip') { next.showNetIp = toBool(val); applied++; }
+      else if (key === 'show_net_down') { next.showNetDown = toBool(val); applied++; }
+      else if (key === 'show_net_up') { next.showNetUp = toBool(val); applied++; }
+      else if (key === 'show_drive_names') { next.showDriveNames = toBool(val); applied++; }
+      else if (key === 'show_drive_temps') { next.showDriveTemps = toBool(val); applied++; }
+      else if (key === 'show_drive_io') { next.showDriveIo = toBool(val); applied++; }
+      else if (key === 'hidden_drives') {
+        hiddenList = val.split(',').map((s) => s.trim().toUpperCase().replace(/\\+$/, '')).filter(Boolean);
+        applied++;
+      }
+      else if (key === 'card_radius') { next.cardRadius = Math.max(0, Math.min(28, toNum(val, next.cardRadius))); applied++; }
+      else if (key === 'border_width') { next.borderWidth = Math.max(1, Math.min(5, toNum(val, next.borderWidth))); applied++; }
+      else if (key === 'padding_scale') { next.paddingScale = Math.max(0.5, Math.min(1.5, toNum(val, next.paddingScale))); applied++; }
+      else if (key === 'font_scale') { next.fontScale = Math.max(0.75, Math.min(1.25, toNum(val, next.fontScale))); applied++; }
+    } else if (section === 'Hardware') {
+      if (key === 'auto_detect') { next.autoDetectHardware = toBool(val); applied++; }
+      else if (key === 'cpu_name' && val) { next.cpuName = val; applied++; }
+      else if (key === 'cpu_max_clock_mhz' && toNum(val, 0) > 0) { next.cpuMaxClockMhz = toNum(val, next.cpuMaxClockMhz); applied++; }
+      else if (key === 'cpu_max_fan_rpm' && toNum(val, 0) > 0) { next.cpuMaxFanRpm = toNum(val, next.cpuMaxFanRpm); applied++; }
+      else if (key === 'cpu_tdp_w' && toNum(val, 0) > 0) { next.cpuTdpW = toNum(val, next.cpuTdpW); applied++; }
+      else if (key === 'gpu_name' && val) { next.gpuName = val; applied++; }
+      else if (key === 'gpu_max_clock_mhz' && toNum(val, 0) > 0) { next.gpuMaxClockMhz = toNum(val, next.gpuMaxClockMhz); applied++; }
+      else if (key === 'gpu_max_fan_rpm' && toNum(val, 0) > 0) { next.gpuMaxFanRpm = toNum(val, next.gpuMaxFanRpm); applied++; }
+      else if (key === 'gpu_vram_total_mb' && toNum(val, 0) > 0) { next.gpuVramTotalMb = toNum(val, next.gpuVramTotalMb); applied++; }
+      else if (key === 'gpu_tdp_w' && toNum(val, 0) > 0) { next.gpuTdpW = toNum(val, next.gpuTdpW); applied++; }
+      else if (key === 'ram_spec' && val) { next.ramSpec = val; applied++; }
+      else if (key === 'motherboard_name' && val) { next.motherboardName = val; applied++; }
+      else if (key === 'monitor_refresh_hz' && toNum(val, 0) > 0) { next.monitorRefreshHz = Math.round(toNum(val, next.monitorRefreshHz)); applied++; }
+      else if (key === 'custom_ip' && val) { next.networkIp = val; applied++; }
+    } else if (section === 'Thresholds') {
+      if (key === 'temp_warn_c') { next.tempWarnC = toNum(val, next.tempWarnC); applied++; }
+      else if (key === 'temp_crit_c') { next.tempCritC = toNum(val, next.tempCritC); applied++; }
+      else if (key === 'load_warn_pct') { next.loadWarnPct = toNum(val, next.loadWarnPct); applied++; }
+      else if (key === 'load_crit_pct') { next.loadCritPct = toNum(val, next.loadCritPct); applied++; }
+      else if (key === 'fan_warn_rpm') { next.fanWarnRpm = toNum(val, next.fanWarnRpm); applied++; }
+      else if (key === 'fan_crit_rpm') { next.fanCritRpm = toNum(val, next.fanCritRpm); applied++; }
+    } else if (section === 'Colors' && isHex(val)) {
+      next.theme.id = 'custom';
+      next.theme.name = 'Importiert';
+      if (key === 'background') { next.theme.background = val; applied++; }
+      else if (key === 'card_bg') { next.theme.cardBg = val; applied++; }
+      else if (key === 'card_border') { next.theme.cardBorder = val; applied++; }
+      else if (key === 'text_primary') { next.theme.textPrimary = val; applied++; }
+      else if (key === 'text_muted') { next.theme.textMuted = val; applied++; }
+      else if (key === 'gauge_track') { next.theme.gaugeTrack = val; applied++; }
+      else if (key === 'gauge_accent') { next.theme.gaugeAccent = val; applied++; }
+      else if (key === 'fps_color') { next.theme.fpsColor = val; applied++; }
+      else if (key === 'bar_good') { next.theme.barGood = val; applied++; }
+      else if (key === 'bar_warn') { next.theme.barWarn = val; applied++; }
+      else if (key === 'bar_crit') { next.theme.barCrit = val; applied++; }
+      else if (key === 'net_down') { next.theme.netDown = val; applied++; }
+      else if (key === 'net_up') { next.theme.netUp = val; applied++; }
+    } else if (section === 'Windows') {
+      if (key === 'remember_position') { next.rememberPosition = toBool(val); applied++; }
+      else if (key === 'enable_tray') { next.enableTrayIcon = toBool(val); applied++; }
+      else if (key === 'close_to_tray') { next.closeToTray = toBool(val); applied++; }
+      else if (key === 'autostart') { next.autostartWindows = toBool(val); applied++; }
+      else if (key === 'mini_overlay') { next.startMiniOverlay = toBool(val); applied++; }
+      else if (key === 'require_admin') { next.requireAdmin = toBool(val); applied++; }
+    }
+  }
+
+  if (hiddenList !== null) {
+    const hiddenSet = new Set(hiddenList);
+    next.drives = next.drives.map((d) => ({
+      ...d,
+      enabled: !hiddenSet.has(d.label.toUpperCase().replace(/\\+$/, '')),
+    }));
+  }
+
+  return { config: next, appliedKeys: applied };
 }

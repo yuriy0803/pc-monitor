@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Cpu,
   Download,
@@ -7,11 +7,26 @@ import {
   Palette,
   Plus,
   RotateCcw,
+  Save,
   SlidersHorizontal,
   Trash2,
+  Upload,
 } from 'lucide-react';
-import { COLOR_THEMES, RESOLUTION_PRESETS, createConfigIni } from '../data/defaults';
-import type { BarStyle, MonitorConfig, SimProfile } from '../types/monitor';
+import { COLOR_THEMES, RESOLUTION_PRESETS, createConfigIni, parseConfigIni } from '../data/defaults';
+import type { BarStyle, MonitorConfig, SavedProfile, SimProfile } from '../types/monitor';
+
+const PROFILES_STORAGE_KEY = 'pc-monitor-studio-profiles-v1';
+
+function loadSavedProfiles(): SavedProfile[] {
+  try {
+    const raw = localStorage.getItem(PROFILES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 export type SidebarTabId = 'resolution' | 'sensors' | 'hardware' | 'design' | 'thresholds';
 
@@ -35,10 +50,71 @@ export function ControlSidebar({
   onTabChange,
 }: ControlSidebarProps) {
   const [internalTab, setInternalTab] = useState<SidebarTabId>('resolution');
+  const [profiles, setProfiles] = useState<SavedProfile[]>(() => loadSavedProfiles());
+  const [profileName, setProfileName] = useState('');
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeTab = controlledTab ?? internalTab;
   const setActiveTab = (t: SidebarTabId) => {
     setInternalTab(t);
     onTabChange?.(t);
+  };
+
+  const persistProfiles = (next: SavedProfile[]) => {
+    setProfiles(next);
+    try {
+      localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota errors
+    }
+  };
+
+  const saveCurrentProfile = () => {
+    const trimmed = profileName.trim() || `Profil ${profiles.length + 1}`;
+    const entry: SavedProfile = {
+      id: `${Date.now()}`,
+      name: trimmed,
+      updatedAt: Date.now(),
+      config: JSON.parse(JSON.stringify(config)) as MonitorConfig,
+    };
+    persistProfiles([entry, ...profiles].slice(0, 12));
+    setProfileName('');
+    setImportStatus(`„${trimmed}“ gespeichert`);
+    window.setTimeout(() => setImportStatus(null), 2600);
+  };
+
+  const applyProfile = (profile: SavedProfile) => {
+    onChange({
+      ...config,
+      ...profile.config,
+      theme: { ...config.theme, ...(profile.config.theme ?? {}) },
+      drives: Array.isArray(profile.config.drives) ? profile.config.drives : config.drives,
+    });
+    setImportStatus(`Profil „${profile.name}“ geladen`);
+    window.setTimeout(() => setImportStatus(null), 2400);
+  };
+
+  const deleteProfile = (id: string) => {
+    persistProfiles(profiles.filter((p) => p.id !== id));
+  };
+
+  const handleImportIni = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const { config: imported, appliedKeys } = parseConfigIni(text, config);
+      onChange(imported);
+      setImportStatus(
+        appliedKeys > 0
+          ? `${appliedKeys} Einstellungen aus ${file.name} übernommen`
+          : `Keine passenden Schlüssel in ${file.name}`
+      );
+    } catch {
+      setImportStatus('Import fehlgeschlagen');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      window.setTimeout(() => setImportStatus(null), 3500);
+    }
   };
 
   const update = <K extends keyof MonitorConfig>(key: K, value: MonitorConfig[K]) => {
@@ -111,33 +187,91 @@ export function ControlSidebar({
       showNetSparkline: on,
       showDriveNames: on,
       showDriveTemps: on,
+      showDriveIo: on,
+      showGpuFanPct: on,
+      showTempSparkline: on,
       drives: config.drives.map((d) => ({ ...d, enabled: true })),
     });
   };
 
-  const setGamingPreset = () => {
-    onChange({
-      ...config,
-      showClockCard: false,
-      showFpsCard: true,
-      showCpuCard: true,
-      showGpuCard: true,
-      showRamCard: false,
-      showNetworkCard: false,
-      showStorageCard: false,
-      showFpsGraph: true,
-      showCpuPower: true,
-      showCpuTemp: true,
-      showCpuClock: true,
-      showCpuFan: true,
-      showGpuPower: true,
-      showGpuTemp: true,
-      showGpuClock: true,
-      showGpuFan: true,
-      showVramBar: true,
-      showPeakValues: true,
-    });
+  const applyLayoutTemplate = (template: 'desktop' | 'gaming' | 'portrait' | 'mini') => {
+    if (template === 'desktop') {
+      onChange({
+        ...config,
+        width: 1920,
+        height: 1080,
+        startMiniOverlay: false,
+        showClockCard: true,
+        showFpsCard: true,
+        showCpuCard: true,
+        showGpuCard: true,
+        showRamCard: true,
+        showNetworkCard: true,
+        showStorageCard: true,
+        showFpsGraph: true,
+        showNetSparkline: true,
+        showVramBar: true,
+        showPeakValues: true,
+        showDriveTemps: true,
+        showDriveIo: true,
+        showGpuFanPct: true,
+        showTempSparkline: true,
+      });
+    } else if (template === 'gaming') {
+      onChange({
+        ...config,
+        width: 1920,
+        height: 1080,
+        startMiniOverlay: false,
+        showClockCard: false,
+        showFpsCard: true,
+        showCpuCard: true,
+        showGpuCard: true,
+        showRamCard: false,
+        showNetworkCard: false,
+        showStorageCard: false,
+        showFpsGraph: true,
+        showCpuPower: true,
+        showCpuTemp: true,
+        showCpuClock: true,
+        showCpuFan: true,
+        showGpuPower: true,
+        showGpuTemp: true,
+        showGpuClock: true,
+        showGpuFan: true,
+        showGpuFanPct: true,
+        showTempSparkline: true,
+        showVramBar: true,
+        showPeakValues: true,
+      });
+    } else if (template === 'portrait') {
+      onChange({
+        ...config,
+        width: 1080,
+        height: 1920,
+        startMiniOverlay: false,
+        showClockCard: true,
+        showFpsCard: true,
+        showCpuCard: true,
+        showGpuCard: true,
+        showRamCard: true,
+        showNetworkCard: false,
+        showStorageCard: true,
+        showFpsGraph: true,
+        showDriveTemps: true,
+        showDriveIo: true,
+      });
+    } else if (template === 'mini') {
+      onChange({
+        ...config,
+        startMiniOverlay: true,
+        alwaysOnTop: true,
+        borderless: true,
+      });
+    }
   };
+
+  const setGamingPreset = () => applyLayoutTemplate('gaming');
 
   const downloadIni = () => {
     const blob = new Blob([createConfigIni(config)], { type: 'text/plain;charset=utf-8' });
@@ -218,6 +352,127 @@ export function ControlSidebar({
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
         {activeTab === 'resolution' && (
           <>
+            <div className="space-y-2 pb-3 border-b border-zinc-800/80">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-200">Profile & config.ini</h3>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition-colors"
+                >
+                  <Upload size={12} />
+                  Import
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".ini,.txt"
+                  className="hidden"
+                  onChange={(e) => void handleImportIni(e.target.files?.[0])}
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={profileName}
+                  onChange={(e) => setProfileName(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && saveCurrentProfile()}
+                  placeholder="Profilname z.B. Gaming"
+                  className="flex-1 min-w-0 px-2 py-1 text-xs bg-zinc-950 border border-zinc-800 rounded text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500"
+                />
+                <button
+                  type="button"
+                  onClick={saveCurrentProfile}
+                  className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded bg-sky-500/20 border border-sky-500/40 text-sky-200 hover:bg-sky-500/30 transition-colors whitespace-nowrap"
+                >
+                  <Save size={12} />
+                  Speichern
+                </button>
+              </div>
+              {importStatus && (
+                <div className="text-[11px] text-emerald-400 font-medium">{importStatus}</div>
+              )}
+              {profiles.length > 0 && (
+                <div className="space-y-1 max-h-28 overflow-y-auto pt-0.5">
+                  {profiles.map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between gap-1.5 px-2 py-1 bg-zinc-950 border border-zinc-800/80 rounded"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applyProfile(p)}
+                        className="flex-1 text-left text-[11px] text-zinc-200 hover:text-sky-300 truncate"
+                      >
+                        {p.name}
+                        <span className="text-[10px] font-mono text-zinc-500 ml-1.5">
+                          {p.config.width}×{p.config.height}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteProfile(p.id)}
+                        className="p-0.5 text-zinc-500 hover:text-red-400"
+                        aria-label="Profil löschen"
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h3 className="text-xs font-semibold text-zinc-200 mb-2">Layout-Vorlagen</h3>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => applyLayoutTemplate('desktop')}
+                  className={`px-2.5 py-1.5 text-[11px] font-medium rounded border transition-colors ${
+                    !config.startMiniOverlay && config.showClockCard && config.showStorageCard && config.width >= config.height
+                      ? 'bg-sky-500/15 border-sky-400/70 text-sky-200'
+                      : 'bg-zinc-900/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  Desktop komplett
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyLayoutTemplate('gaming')}
+                  className={`px-2.5 py-1.5 text-[11px] font-medium rounded border transition-colors ${
+                    !config.startMiniOverlay && !config.showClockCard && config.showFpsCard && config.showGpuCard
+                      ? 'bg-sky-500/15 border-sky-400/70 text-sky-200'
+                      : 'bg-zinc-900/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  Gaming HUD
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyLayoutTemplate('portrait')}
+                  className={`px-2.5 py-1.5 text-[11px] font-medium rounded border transition-colors ${
+                    !config.startMiniOverlay && config.height > config.width
+                      ? 'bg-sky-500/15 border-sky-400/70 text-sky-200'
+                      : 'bg-zinc-900/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  Hochkant 1080×1920
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyLayoutTemplate('mini')}
+                  className={`px-2.5 py-1.5 text-[11px] font-medium rounded border transition-colors ${
+                    config.startMiniOverlay
+                      ? 'bg-sky-500/15 border-sky-400/70 text-sky-200'
+                      : 'bg-zinc-900/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  Mini-Overlay (F10)
+                </button>
+              </div>
+            </div>
+
             <div>
               <h3 className="text-xs font-semibold text-zinc-200 mb-2.5">Auflösung wählen</h3>
               <div className="grid grid-cols-2 gap-1.5">
@@ -328,8 +583,18 @@ export function ControlSidebar({
                 <ToggleRow label="Rahmenloses Fenster" checked={config.borderless} onChange={(v) => update('borderless', v)} />
                 <ToggleRow label="Immer im Vordergrund (F12)" checked={config.alwaysOnTop} onChange={(v) => update('alwaysOnTop', v)} />
                 <ToggleRow label="Im Vollbild starten (F11)" checked={config.fullscreenOnStart} onChange={(v) => update('fullscreenOnStart', v)} />
+                <ToggleRow label="Mini-Overlay-Modus (F10)" checked={config.startMiniOverlay} onChange={(v) => update('startMiniOverlay', v)} />
                 <ToggleRow label="Live-Uhrzeit verwenden" checked={config.useLiveClock} onChange={(v) => update('useLiveClock', v)} />
                 <ToggleRow label="Sekunden anzeigen" checked={config.showSeconds} onChange={(v) => update('showSeconds', v)} />
+              </div>
+
+              <div className="pt-3 border-t border-zinc-800/80 space-y-2">
+                <h4 className="text-[11px] font-semibold text-zinc-300">Windows-Integration (C++)</h4>
+                <ToggleRow label="Position & Monitor merken" checked={config.rememberPosition} onChange={(v) => update('rememberPosition', v)} />
+                <ToggleRow label="System-Tray-Icon aktivieren" checked={config.enableTrayIcon} onChange={(v) => update('enableTrayIcon', v)} />
+                <ToggleRow label="Beim Schließen in Tray" checked={config.closeToTray} onChange={(v) => update('closeToTray', v)} />
+                <ToggleRow label="Autostart mit Windows" checked={config.autostartWindows} onChange={(v) => update('autostartWindows', v)} />
+                <ToggleRow label="Als Admin starten (SATA-Temps)" checked={config.requireAdmin} onChange={(v) => update('requireAdmin', v)} />
               </div>
             </div>
           </>
@@ -392,6 +657,7 @@ export function ControlSidebar({
               <ToggleRow label="Temperatur (°C)" checked={config.showCpuTemp} onChange={(v) => update('showCpuTemp', v)} />
               <ToggleRow label="Takt (MHz)" checked={config.showCpuClock} onChange={(v) => update('showCpuClock', v)} />
               <ToggleRow label="Lüfter (RPM)" checked={config.showCpuFan} onChange={(v) => update('showCpuFan', v)} />
+              <ToggleRow label="Temp-Verlauf (Diagramm)" checked={config.showTempSparkline} onChange={(v) => update('showTempSparkline', v)} />
               <ToggleRow label="Max-Wert (Peak)" checked={config.showPeakValues} onChange={(v) => update('showPeakValues', v)} />
             </SensorGroup>
 
@@ -404,6 +670,7 @@ export function ControlSidebar({
               <ToggleRow label="Temperatur (°C)" checked={config.showGpuTemp} onChange={(v) => update('showGpuTemp', v)} />
               <ToggleRow label="Takt (MHz)" checked={config.showGpuClock} onChange={(v) => update('showGpuClock', v)} />
               <ToggleRow label="Lüfter (RPM)" checked={config.showGpuFan} onChange={(v) => update('showGpuFan', v)} />
+              <ToggleRow label="Lüfter % & Zero-RPM" checked={config.showGpuFanPct} onChange={(v) => update('showGpuFanPct', v)} />
               <ToggleRow label="VRAM-Balken" checked={config.showVramBar} onChange={(v) => update('showVramBar', v)} />
               <ToggleRow label="Hotspot-Temperatur" checked={config.showPeakValues} onChange={(v) => update('showPeakValues', v)} />
             </SensorGroup>
@@ -435,6 +702,7 @@ export function ControlSidebar({
             >
               <ToggleRow label="Namen (HHD/SSD/NVME)" checked={config.showDriveNames} onChange={(v) => update('showDriveNames', v)} />
               <ToggleRow label="Temperatur (°C)" checked={config.showDriveTemps} onChange={(v) => update('showDriveTemps', v)} />
+              <ToggleRow label="Lese-/Schreibrate (MB/s)" checked={config.showDriveIo} onChange={(v) => update('showDriveIo', v)} />
               <div className="pt-1 space-y-1 border-t border-zinc-800/70">
                 {config.drives.map((drive, idx) => (
                   <ToggleRow

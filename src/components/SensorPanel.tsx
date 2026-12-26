@@ -526,6 +526,37 @@ function NetSparkline({
   );
 }
 
+function TempSparkline({
+  history,
+  color,
+}: {
+  history: number[];
+  color: string;
+}) {
+  if (!history || history.length < 2) return null;
+  const width = 128;
+  const height = 28;
+  const minV = Math.max(20, Math.min(...history) - 5);
+  const maxV = Math.max(minV + 15, Math.max(...history) + 4);
+  const pts = history.map((v, i) => {
+    const x = (i / Math.max(1, history.length - 1)) * width;
+    const y = height - ((v - minV) / (maxV - minV)) * (height - 4) - 2;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const area = `0,${height} ${pts.join(' ')} ${width},${height}`;
+  return (
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      className="rounded bg-white/[0.03] border border-white/10 shrink-0"
+    >
+      <polygon points={area} fill={color} opacity="0.18" />
+      <polyline points={pts.join(' ')} fill="none" stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 function formatNetSpeed(kbs: number): { value: string; unit: string } {
   if (kbs >= 1024) {
     return { value: (kbs / 1024).toFixed(1), unit: 'MB/s' };
@@ -672,6 +703,74 @@ export function SensorPanel({ config, telemetry, isFullscreen = false, onExitFul
         width: targetRatio >= 1 ? '100%' : 'auto',
         height: targetRatio < 1 ? '100%' : 'auto',
       };
+
+  if (config.startMiniOverlay) {
+    const gpuFanPctVal = telemetry.gpuFanPct ?? Math.round((telemetry.gpuFanRpm / Math.max(1, config.gpuMaxFanRpm)) * 100);
+    return (
+      <div
+        className={`relative flex items-center justify-center ${
+          isFullscreen ? 'fixed inset-0 z-50 bg-black' : 'w-full h-full p-6'
+        }`}
+      >
+        <div
+          className="flex flex-col items-center gap-4 w-full max-w-[920px]"
+        >
+          <div
+            className="w-full px-6 py-4 flex items-center justify-between gap-6 shadow-2xl font-mono tabular-nums"
+            style={{
+              backgroundColor: theme.cardBg,
+              border: `${config.borderWidth}px solid ${theme.cardBorder}`,
+              borderRadius: `${config.cardRadius}px`,
+            }}
+          >
+            <div className="flex items-baseline gap-2 shrink-0">
+              <span className="text-3xl font-bold" style={{ color: theme.fpsColor }}>
+                {Math.round(telemetry.fps)}
+              </span>
+              <span className="text-sm font-sans font-semibold" style={{ color: theme.textMuted }}>
+                FPS
+              </span>
+            </div>
+            <div className="h-7 w-px bg-white/10" />
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs" style={{ color: theme.textMuted }}>CPU</span>
+              <span className="text-lg font-semibold" style={{ color: theme.textPrimary }}>{Math.round(telemetry.cpuLoad)}%</span>
+              <span className="text-lg font-semibold" style={{ color: cpuTempColor }}>{Math.round(telemetry.cpuTempC)}°C</span>
+            </div>
+            <div className="h-7 w-px bg-white/10" />
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs" style={{ color: theme.textMuted }}>GPU</span>
+              <span className="text-lg font-semibold" style={{ color: theme.textPrimary }}>{Math.round(telemetry.gpuLoad)}%</span>
+              <span className="text-lg font-semibold" style={{ color: gpuTempColor }}>{Math.round(telemetry.gpuTempC)}°C</span>
+              <span className="text-sm" style={{ color: theme.textMuted }}>{Math.round(telemetry.gpuPowerW)}W</span>
+              {config.showGpuFanPct && (
+                <span className="text-xs" style={{ color: theme.textMuted }}>
+                  {gpuFanPctVal > 0 ? `${gpuFanPctVal}%` : 'Stop'}
+                </span>
+              )}
+            </div>
+            <div className="h-7 w-px bg-white/10" />
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs" style={{ color: theme.textMuted }}>RAM</span>
+              <span className="text-lg font-semibold" style={{ color: ramBarColor }}>{Math.round(telemetry.ramLoad)}%</span>
+            </div>
+            {config.showDriveIo && (
+              <>
+                <div className="h-7 w-px bg-white/10" />
+                <div className="flex items-center gap-2 text-xs shrink-0" style={{ color: theme.textMuted }}>
+                  <span>R {(telemetry.diskReadMbs ?? 0).toFixed(0)}</span>
+                  <span>W {(telemetry.diskWriteMbs ?? 0).toFixed(0)} MB/s</span>
+                </div>
+              </>
+            )}
+          </div>
+          <span className="text-xs text-zinc-500">
+            Mini-Overlay-Vorschau — in der Windows-App jederzeit mit Taste F10 umschaltbar
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -1010,10 +1109,13 @@ export function SensorPanel({ config, telemetry, isFullscreen = false, onExitFul
                       styleType={config.barStyle}
                       height={26}
                     />
-                    <div className="flex items-baseline justify-between mt-3">
+                    <div className="flex items-center justify-between gap-3 mt-3">
                       <span style={{ color: theme.textMuted, fontSize: `${Math.round(32 * fScale)}px` }}>
                         CPU
                       </span>
+                      {config.showTempSparkline && (
+                        <TempSparkline history={telemetry.cpuTempHistory ?? []} color={cpuTempColor} />
+                      )}
                       <span
                         className="font-mono tabular-nums"
                         style={{ color: theme.textPrimary, fontSize: `${Math.round(34 * fScale)}px` }}
@@ -1127,10 +1229,13 @@ export function SensorPanel({ config, telemetry, isFullscreen = false, onExitFul
                       styleType={config.barStyle}
                       height={26}
                     />
-                    <div className="flex items-baseline justify-between mt-3">
+                    <div className="flex items-center justify-between gap-3 mt-3">
                       <span style={{ color: theme.textMuted, fontSize: `${Math.round(32 * fScale)}px` }}>
                         Temperature
                       </span>
+                      {config.showTempSparkline && (
+                        <TempSparkline history={telemetry.gpuTempHistory ?? []} color={gpuTempColor} />
+                      )}
                       <span
                         className="font-mono tabular-nums"
                         style={{ color: theme.textPrimary, fontSize: `${Math.round(34 * fScale)}px` }}
@@ -1176,14 +1281,21 @@ export function SensorPanel({ config, telemetry, isFullscreen = false, onExitFul
                         Fan
                       </span>
                       <span
-                        className="font-mono tabular-nums"
-                        style={{ color: theme.textPrimary, fontSize: `${Math.round(34 * fScale)}px` }}
+                        className="font-mono tabular-nums whitespace-nowrap"
+                        style={{ color: theme.textPrimary, fontSize: `${Math.round((config.showGpuFanPct ? 30 : 34) * fScale)}px` }}
                       >
-                        {telemetry.gpuFanRpm > 0
-                          ? `${Math.round(telemetry.gpuFanRpm)} RPM`
-                          : telemetry.gpuTempC > 0 && telemetry.gpuTempC < 55
-                            ? '0 RPM (Stop)'
-                            : '0 RPM'}
+                        {(() => {
+                          const fanPctVal = telemetry.gpuFanPct ?? Math.round((telemetry.gpuFanRpm / Math.max(1, config.gpuMaxFanRpm)) * 100);
+                          if (telemetry.gpuFanRpm > 0) {
+                            return config.showGpuFanPct
+                              ? `${Math.round(telemetry.gpuFanRpm)} RPM (${fanPctVal}%)`
+                              : `${Math.round(telemetry.gpuFanRpm)} RPM`;
+                          }
+                          if (telemetry.gpuTempC > 0 && telemetry.gpuTempC < 56) {
+                            return config.showGpuFanPct ? '0 RPM (Zero-RPM)' : '0 RPM (Stop)';
+                          }
+                          return '0 RPM';
+                        })()}
                       </span>
                     </div>
                   </div>
@@ -1428,14 +1540,18 @@ export function SensorPanel({ config, telemetry, isFullscreen = false, onExitFul
                     Storage
                   </span>
                 </div>
-                {driveCount > 0 && (
-                  <span
-                    className="font-mono tabular-nums"
-                    style={{ color: theme.textMuted, fontSize: `${Math.round(18 * fScale)}px` }}
-                  >
-                    {driveCount} {driveCount === 1 ? 'Laufwerk' : 'Laufwerke'}
-                  </span>
-                )}
+                <div className="flex items-center gap-3 font-mono tabular-nums shrink-0" style={{ color: theme.textMuted, fontSize: `${Math.round(16 * fScale)}px` }}>
+                  {config.showDriveIo && (
+                    <span className="whitespace-nowrap">
+                      R {(telemetry.diskReadMbs ?? 0).toFixed(0)} · W {(telemetry.diskWriteMbs ?? 0).toFixed(0)} MB/s
+                    </span>
+                  )}
+                  {driveCount > 0 && (
+                    <span className="whitespace-nowrap" style={{ fontSize: `${Math.round(18 * fScale)}px` }}>
+                      {driveCount} {driveCount === 1 ? 'Laufwerk' : 'Laufwerke'}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {driveCount === 0 ? (

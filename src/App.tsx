@@ -77,13 +77,19 @@ export default function App() {
         const gpuLoad = clamp(54 + Math.cos(phase * 0.5) * 34 + (Math.random() - 0.5) * 10, 8, 100);
         const cpuTempC = clamp(42 + cpuLoad * 0.43 + (Math.random() - 0.5) * 2, 36, 92);
         const gpuTempC = clamp(45 + gpuLoad * 0.34 + (Math.random() - 0.5) * 2, 39, 88);
+        const gpuFanRpm = gpuTempC > 52 ? ((gpuTempC - 48) / 40) * config.gpuMaxFanRpm : 0;
+        const gpuFanPct = Math.round((gpuFanRpm / Math.max(1, config.gpuMaxFanRpm)) * 100);
         const fps = gpuLoad > 35 ? clamp(60 + gpuLoad * 0.88 + (Math.random() - 0.5) * 12, 30, config.monitorRefreshHz) : 0;
         const ramLoad = clamp(38 + Math.sin(phase * 0.25) * 14 + (Math.random() - 0.5) * 2, 24, 92);
         const ramUsedMb = Math.round((config.ramTotalMb * ramLoad) / 100);
         const down = clamp(120 + Math.abs(Math.sin(phase * 0.9)) * 2800 + Math.random() * 420, 0.2, 65000);
         const up = clamp(18 + Math.abs(Math.cos(phase * 0.8)) * 420 + Math.random() * 65, 0.1, 15000);
+        const diskReadMbs = clamp(8 + Math.abs(Math.sin(phase * 0.6)) * 180 + Math.random() * 25, 0.1, 950);
+        const diskWriteMbs = clamp(2 + Math.abs(Math.cos(phase * 0.4)) * 65 + Math.random() * 12, 0.1, 450);
 
         const nextFpsHistory = [...prev.fpsHistory.slice(1), fps];
+        const nextCpuTempHistory = [...(prev.cpuTempHistory ?? new Array(16).fill(cpuTempC)).slice(1), cpuTempC];
+        const nextGpuTempHistory = [...(prev.gpuTempHistory ?? new Array(16).fill(gpuTempC)).slice(1), gpuTempC];
         const nonZeroFps = nextFpsHistory.filter((v) => v > 0);
         const fpsHigh = nonZeroFps.length ? Math.max(...nonZeroFps) : 0;
         const fpsAvg = nonZeroFps.length
@@ -96,6 +102,7 @@ export default function App() {
           cpuPowerW: 26 + (cpuLoad / 100) * (config.cpuTdpW - 26),
           cpuTempC,
           cpuPeakTempC: Math.max(prev.cpuPeakTempC, cpuTempC),
+          cpuTempHistory: nextCpuTempHistory,
           cpuClockMhz: 3800 + (cpuLoad / 100) * (config.cpuMaxClockMhz - 3800),
           cpuFanRpm: 1050 + (cpuLoad / 100) * (config.cpuMaxFanRpm - 1050),
 
@@ -104,8 +111,10 @@ export default function App() {
           gpuTempC,
           gpuHotspotC: gpuTempC + 8 + Math.random() * 6,
           gpuPeakTempC: Math.max(prev.gpuPeakTempC, gpuTempC),
+          gpuTempHistory: nextGpuTempHistory,
           gpuClockMhz: 680 + (gpuLoad / 100) * (config.gpuMaxClockMhz - 680),
-          gpuFanRpm: gpuTempC > 52 ? ((gpuTempC - 48) / 40) * config.gpuMaxFanRpm : 0,
+          gpuFanRpm,
+          gpuFanPct,
           gpuVramUsedMb: clamp(2200 + (gpuLoad / 100) * (config.gpuVramTotalMb * 0.68), 1100, config.gpuVramTotalMb),
 
           ramLoad,
@@ -124,6 +133,8 @@ export default function App() {
           netPingMs: clamp(12 + Math.random() * 14, 8, 60),
           netHistoryDown: [...prev.netHistoryDown.slice(1), down],
           netHistoryUp: [...prev.netHistoryUp.slice(1), up],
+          diskReadMbs,
+          diskWriteMbs,
           driveUsage: config.drives.map((d) => d.usedPercent),
         };
       });

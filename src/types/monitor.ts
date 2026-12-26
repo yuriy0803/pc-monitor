@@ -119,6 +119,17 @@ export interface MonitorConfig {
   showNetUp: boolean;
   showDriveNames: boolean;
   showDriveTemps: boolean;
+  showDriveIo: boolean;
+  showGpuFanPct: boolean;
+  showTempSparkline: boolean;
+
+  // Windows native app integration
+  rememberPosition: boolean;
+  enableTrayIcon: boolean;
+  closeToTray: boolean;
+  autostartWindows: boolean;
+  startMiniOverlay: boolean;
+  requireAdmin: boolean;
 
   theme: ColorTheme;
 }
@@ -130,6 +141,7 @@ export interface TelemetryData {
   cpuClockMhz: number;
   cpuFanRpm: number;
   cpuPeakTempC: number;
+  cpuTempHistory?: number[];
 
   gpuLoad: number;
   gpuPowerW: number;
@@ -137,8 +149,10 @@ export interface TelemetryData {
   gpuHotspotC: number;
   gpuClockMhz: number;
   gpuFanRpm: number;
+  gpuFanPct?: number;
   gpuVramUsedMb: number;
   gpuPeakTempC: number;
+  gpuTempHistory?: number[];
 
   ramLoad: number;
   ramUsedMb: number;
@@ -159,7 +173,16 @@ export interface TelemetryData {
   netHistoryDown: number[];
   netHistoryUp: number[];
 
+  diskReadMbs?: number;
+  diskWriteMbs?: number;
   driveUsage: number[];
+}
+
+export interface SavedProfile {
+  id: string;
+  name: string;
+  updatedAt: number;
+  config: MonitorConfig;
 }
 
 export interface GeneratedFile {

@@ -236,7 +236,20 @@ struct MonitorConfig {
     bool showNetUp = ${config.showNetUp ? 'true' : 'false'};
     bool showDriveNames = ${config.showDriveNames ? 'true' : 'false'};
     bool showDriveTemps = ${config.showDriveTemps ? 'true' : 'false'};
+    bool showDriveIo = ${config.showDriveIo ? 'true' : 'false'};
+    bool showGpuFanPct = ${config.showGpuFanPct ? 'true' : 'false'};
+    bool showTempSparkline = ${config.showTempSparkline ? 'true' : 'false'};
     std::wstring hiddenDrives = L"${escapeCppWide(config.drives.filter((d) => d.enabled === false).map((d) => d.label.replace(/\\+$/, '')).join(','))}";
+
+    // Windows-Integration
+    bool rememberPosition = ${config.rememberPosition ? 'true' : 'false'};
+    int windowX = -1;
+    int windowY = -1;
+    bool enableTrayIcon = ${config.enableTrayIcon ? 'true' : 'false'};
+    bool closeToTray = ${config.closeToTray ? 'true' : 'false'};
+    bool autostart = ${config.autostartWindows ? 'true' : 'false'};
+    bool miniOverlay = ${config.startMiniOverlay ? 'true' : 'false'};
+    bool requireAdmin = ${config.requireAdmin ? 'true' : 'false'};
 
     float cardRadius = ${config.cardRadius.toFixed(1)}f;
     float borderWidth = ${config.borderWidth.toFixed(1)}f;
@@ -417,6 +430,9 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "show_net_up") cfg.showNetUp = (val == "1" || val == "true");
                 else if (key == "show_drive_names") cfg.showDriveNames = (val == "1" || val == "true");
                 else if (key == "show_drive_temps") cfg.showDriveTemps = (val == "1" || val == "true");
+                else if (key == "show_drive_io") cfg.showDriveIo = (val == "1" || val == "true");
+                else if (key == "show_gpu_fan_pct") cfg.showGpuFanPct = (val == "1" || val == "true");
+                else if (key == "show_temp_sparkline") cfg.showTempSparkline = (val == "1" || val == "true");
                 else if (key == "hidden_drives") cfg.hiddenDrives = Utf8ToWide(val);
                 else if (key == "card_radius") cfg.cardRadius = std::stof(val);
                 else if (key == "border_width") cfg.borderWidth = std::stof(val);
@@ -470,6 +486,15 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "bar_crit") cfg.barCrit = ColorFromHex(val, cfg.barCrit);
                 else if (key == "net_down") cfg.netDown = ColorFromHex(val, cfg.netDown);
                 else if (key == "net_up") cfg.netUp = ColorFromHex(val, cfg.netUp);
+            } else if (section == "Windows") {
+                if (key == "remember_position") cfg.rememberPosition = (val == "1" || val == "true");
+                else if (key == "window_x") cfg.windowX = std::stoi(val);
+                else if (key == "window_y") cfg.windowY = std::stoi(val);
+                else if (key == "enable_tray") cfg.enableTrayIcon = (val == "1" || val == "true");
+                else if (key == "close_to_tray") cfg.closeToTray = (val == "1" || val == "true");
+                else if (key == "autostart") cfg.autostart = (val == "1" || val == "true");
+                else if (key == "mini_overlay") cfg.miniOverlay = (val == "1" || val == "true");
+                else if (key == "require_admin") cfg.requireAdmin = (val == "1" || val == "true");
             } else if (section == "Sensors") {
                 if (key == "lhm_http_enabled") cfg.lhmHttpEnabled = (val == "1" || val == "true");
                 else if (key == "lhm_host" && !val.empty()) cfg.lhmHost = Utf8ToWide(val);
@@ -536,6 +561,9 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "show_net_up=" << (cfg.showNetUp ? 1 : 0) << "\\n";
     file << "show_drive_names=" << (cfg.showDriveNames ? 1 : 0) << "\\n";
     file << "show_drive_temps=" << (cfg.showDriveTemps ? 1 : 0) << "\\n";
+    file << "show_drive_io=" << (cfg.showDriveIo ? 1 : 0) << "\\n";
+    file << "show_gpu_fan_pct=" << (cfg.showGpuFanPct ? 1 : 0) << "\\n";
+    file << "show_temp_sparkline=" << (cfg.showTempSparkline ? 1 : 0) << "\\n";
     file << "hidden_drives=" << WideToUtf8(cfg.hiddenDrives) << "\\n";
     file << "card_radius=" << cfg.cardRadius << "\\n";
     file << "border_width=" << cfg.borderWidth << "\\n";
@@ -585,6 +613,16 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "bar_crit=" << ColorToHex(cfg.barCrit) << "\\n";
     file << "net_down=" << ColorToHex(cfg.netDown) << "\\n";
     file << "net_up=" << ColorToHex(cfg.netUp) << "\\n\\n";
+
+    file << "[Windows]\\n";
+    file << "remember_position=" << (cfg.rememberPosition ? 1 : 0) << "\\n";
+    file << "window_x=" << cfg.windowX << "\\n";
+    file << "window_y=" << cfg.windowY << "\\n";
+    file << "enable_tray=" << (cfg.enableTrayIcon ? 1 : 0) << "\\n";
+    file << "close_to_tray=" << (cfg.closeToTray ? 1 : 0) << "\\n";
+    file << "autostart=" << (cfg.autostart ? 1 : 0) << "\\n";
+    file << "mini_overlay=" << (cfg.miniOverlay ? 1 : 0) << "\\n";
+    file << "require_admin=" << (cfg.requireAdmin ? 1 : 0) << "\\n\\n";
 
     file << "[Sensors]\\n";
     file << "lhm_http_enabled=" << (cfg.lhmHttpEnabled ? 1 : 0) << "\\n";
@@ -665,7 +703,11 @@ struct TelemetrySnapshot {
     std::vector<float> netHistoryDown;
     std::vector<float> netHistoryUp;
 
-    // Speicher
+    // Speicher & Verlaeufe
+    float diskReadMbs = 0.0f;
+    float diskWriteMbs = 0.0f;
+    std::vector<float> cpuTempHistory;
+    std::vector<float> gpuTempHistory;
     std::vector<DriveMetric> drives;
 
     bool hasLiveTempSensor = false;
@@ -695,6 +737,7 @@ private:
     float SampleCpuLoad();
     float SampleVolumePct();
     void SampleNetwork(float elapsedSec, float& outDownKbs, float& outUpKbs);
+    void SampleDiskIo(float& outReadMbs, float& outWriteMbs);
     void SampleDrives(const MonitorConfig& cfg, std::vector<DriveMetric>& outDrives);
     bool SampleRtssFps(float& outFps, float& outLow1);
     float SampleDwmFps(DWORD nowMs, int monitorHz, float gpuLoad);
@@ -733,6 +776,8 @@ private:
     void* pdhGpuCounter_ = nullptr;
     void* pdhGpuVramCounter_ = nullptr;
     void* pdhCpuPerfCounter_ = nullptr;
+    void* pdhDiskReadCounter_ = nullptr;
+    void* pdhDiskWriteCounter_ = nullptr;
     bool pdhReady_ = false;
 
     // Dynamisches NVIDIA NVML Handle (kein Link-Zwang, funktioniert auf jedem PC)
@@ -1425,6 +1470,16 @@ void TelemetryCollector::InitPdhCounters() {
     if (PdhAddEnglishCounterW(q, L"\\\\Processor Information(_Total)\\\\% Processor Performance", 0, &cpuPerfC) == ERROR_SUCCESS) {
         pdhCpuPerfCounter_ = cpuPerfC;
     }
+
+    PDH_HCOUNTER diskRC = nullptr;
+    if (PdhAddEnglishCounterW(q, L"\\\\PhysicalDisk(_Total)\\\\Disk Read Bytes/sec", 0, &diskRC) == ERROR_SUCCESS) {
+        pdhDiskReadCounter_ = diskRC;
+    }
+
+    PDH_HCOUNTER diskWC = nullptr;
+    if (PdhAddEnglishCounterW(q, L"\\\\PhysicalDisk(_Total)\\\\Disk Write Bytes/sec", 0, &diskWC) == ERROR_SUCCESS) {
+        pdhDiskWriteCounter_ = diskWC;
+    }
     PdhCollectQueryData(q);
     pdhReady_ = true;
 }
@@ -1436,7 +1491,28 @@ void TelemetryCollector::ClosePdhCounters() {
         pdhGpuCounter_ = nullptr;
         pdhGpuVramCounter_ = nullptr;
         pdhCpuPerfCounter_ = nullptr;
+        pdhDiskReadCounter_ = nullptr;
+        pdhDiskWriteCounter_ = nullptr;
         pdhReady_ = false;
+    }
+}
+
+void TelemetryCollector::SampleDiskIo(float& outReadMbs, float& outWriteMbs) {
+    outReadMbs = 0.0f;
+    outWriteMbs = 0.0f;
+    if (!pdhReady_) return;
+    PDH_FMT_COUNTERVALUE cv{};
+    if (pdhDiskReadCounter_) {
+        if (PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhDiskReadCounter_), PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
+            cv.doubleValue >= 0.0) {
+            outReadMbs = static_cast<float>(cv.doubleValue / (1024.0 * 1024.0));
+        }
+    }
+    if (pdhDiskWriteCounter_) {
+        if (PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhDiskWriteCounter_), PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
+            cv.doubleValue >= 0.0) {
+            outWriteMbs = static_cast<float>(cv.doubleValue / (1024.0 * 1024.0));
+        }
     }
 }
 
@@ -2376,6 +2452,7 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
     }
 
     SampleNetwork(elapsedSec, out.netDownKbs, out.netUpKbs);
+    SampleDiskIo(out.diskReadMbs, out.diskWriteMbs);
 
     // Festplatten alle 10 Sek. aktualisieren (spart Disk-I/O & CPU waehrend Spielen!)
     bool needDrives = out.drives.empty() || (lastDrivesAutoDetect_ != cfg.autoDetect) || (lastDrivesCfgCount_ != cfg.drives.size()) || ((nowMs - lastDrivesMs_) >= 10000u);
@@ -2445,6 +2522,10 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
     if (out.netHistoryDown.size() > 20) out.netHistoryDown.erase(out.netHistoryDown.begin());
     out.netHistoryUp.push_back(out.netUpKbs);
     if (out.netHistoryUp.size() > 20) out.netHistoryUp.erase(out.netHistoryUp.begin());
+    out.cpuTempHistory.push_back(out.cpuTempC);
+    if (out.cpuTempHistory.size() > 24) out.cpuTempHistory.erase(out.cpuTempHistory.begin());
+    out.gpuTempHistory.push_back(out.gpuTempC);
+    if (out.gpuTempHistory.size() > 24) out.gpuTempHistory.erase(out.gpuTempHistory.begin());
 }
 `;
 
@@ -2478,6 +2559,8 @@ private:
     void DrawCircularGauge(float cx, float cy, float radius, float pct, float powerW, bool showPower, const MonitorConfig& cfg);
     void DrawFpsGraph(const D2D1_RECT_F& rect, const std::vector<float>& history, float maxVal, float fpsHigh, float fpsAvg, const MonitorConfig& cfg);
     void DrawNetSparkline(const D2D1_RECT_F& rect, const std::vector<float>& down, const std::vector<float>& up, const MonitorConfig& cfg);
+    void DrawTempSparkline(const D2D1_RECT_F& rect, const std::vector<float>& history, const ColorRGB& color);
+    void RenderMiniOverlay(const MonitorConfig& cfg, const TelemetrySnapshot& data);
     void DrawGearButton(const D2D1_RECT_F& rect, const MonitorConfig& cfg);
 
     // Vektor-Icons (ohne externe Dateien, scharf bei jeder Aufloesung)
@@ -3067,6 +3150,119 @@ void SensorRenderer::DrawNetSparkline(const D2D1_RECT_F& rect, const std::vector
     drawSeries(up, cfg.netUp);
 }
 
+void SensorRenderer::DrawTempSparkline(const D2D1_RECT_F& rect, const std::vector<float>& history, const ColorRGB& color) {
+    if (history.size() < 2) return;
+    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, 3.0f, 3.0f);
+    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.03f));
+    target_->FillRoundedRectangle(rr, brush_);
+    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f));
+    target_->DrawRoundedRectangle(rr, brush_, 1.0f);
+
+    float minV = history[0];
+    float maxV = history[0];
+    for (float v : history) {
+        minV = std::min(minV, v);
+        maxV = std::max(maxV, v);
+    }
+    minV = std::max(20.0f, minV - 5.0f);
+    maxV = std::max(minV + 15.0f, maxV + 4.0f);
+    const float w = rect.right - rect.left;
+    const float h = rect.bottom - rect.top;
+
+    ID2D1PathGeometry* geo = nullptr;
+    if (SUCCEEDED(factory_->CreatePathGeometry(&geo))) {
+        ID2D1GeometrySink* sink = nullptr;
+        if (SUCCEEDED(geo->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(rect.left, rect.bottom), D2D1_FIGURE_BEGIN_FILLED);
+            for (size_t i = 0; i < history.size(); ++i) {
+                float x = rect.left + (w * static_cast<float>(i)) / static_cast<float>(history.size() - 1);
+                float y = rect.bottom - ((history[i] - minV) / (maxV - minV)) * (h - 6.0f) - 3.0f;
+                sink->AddLine(D2D1::Point2F(x, y));
+            }
+            sink->AddLine(D2D1::Point2F(rect.right, rect.bottom));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            sink->Release();
+            brush_->SetColor(ToD2D(color, 0.18f));
+            target_->FillGeometry(geo, brush_);
+        }
+        geo->Release();
+    }
+
+    brush_->SetColor(ToD2D(color, 0.95f));
+    for (size_t i = 1; i < history.size(); ++i) {
+        float x0 = rect.left + (w * static_cast<float>(i - 1)) / static_cast<float>(history.size() - 1);
+        float x1 = rect.left + (w * static_cast<float>(i)) / static_cast<float>(history.size() - 1);
+        float y0 = rect.bottom - ((history[i - 1] - minV) / (maxV - minV)) * (h - 6.0f) - 3.0f;
+        float y1 = rect.bottom - ((history[i] - minV) / (maxV - minV)) * (h - 6.0f) - 3.0f;
+        target_->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), brush_, 1.8f);
+    }
+}
+
+void SensorRenderer::RenderMiniOverlay(const MonitorConfig& cfg, const TelemetrySnapshot& data) {
+    target_ = hwndTarget_;
+    hwndTarget_->BeginDraw();
+    hwndTarget_->SetTransform(D2D1::Matrix3x2F::Identity());
+    hwndTarget_->Clear(ToD2D(cfg.background));
+
+    D2D1_SIZE_F win = hwndTarget_->GetSize();
+    lastScaleX_ = 1.0f;
+    lastScaleY_ = 1.0f;
+    lastOffsetX_ = 0.0f;
+    lastOffsetY_ = 0.0f;
+
+    D2D1_RECT_F frame = D2D1::RectF(4.0f, 4.0f, std::max(60.0f, win.width - 4.0f), std::max(40.0f, win.height - 4.0f));
+    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(frame, std::min(12.0f, cfg.cardRadius), std::min(12.0f, cfg.cardRadius));
+    brush_->SetColor(ToD2D(cfg.cardBg));
+    hwndTarget_->FillRoundedRectangle(rr, brush_);
+    brush_->SetColor(ToD2D(cfg.cardBorder));
+    hwndTarget_->DrawRoundedRectangle(rr, brush_, std::max(1.0f, cfg.borderWidth));
+
+    wchar_t buf[128] = {};
+    float midY = win.height * 0.5f;
+    float x = 18.0f;
+
+    swprintf_s(buf, L"%d FPS", static_cast<int>(std::round(data.fps)));
+    DrawTextStr(buf, D2D1::RectF(x, midY - 18.0f, x + 132.0f, midY + 18.0f), fmtValueBold_, cfg.fpsColor);
+    x += 138.0f;
+
+    auto drawSep = [&]() {
+        brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+        hwndTarget_->DrawLine(D2D1::Point2F(x, midY - 16.0f), D2D1::Point2F(x, midY + 16.0f), brush_, 1.0f);
+        x += 14.0f;
+    };
+
+    drawSep();
+    swprintf_s(buf, L"CPU %d%%  %d°C", static_cast<int>(std::round(data.cpuLoad)), static_cast<int>(std::round(data.cpuTempC)));
+    DrawTextStr(buf, D2D1::RectF(x, midY - 15.0f, x + 178.0f, midY + 15.0f), fmtSmall_, GetSemanticColor(cfg, data.cpuTempC, cfg.tempWarnC, cfg.tempCritC));
+    x += 182.0f;
+
+    drawSep();
+    swprintf_s(buf, L"GPU %d%%  %d°C  %dW", static_cast<int>(std::round(data.gpuLoad)), static_cast<int>(std::round(data.gpuTempC)), static_cast<int>(std::round(data.gpuPowerW)));
+    DrawTextStr(buf, D2D1::RectF(x, midY - 15.0f, x + 230.0f, midY + 15.0f), fmtSmall_, GetSemanticColor(cfg, data.gpuTempC, cfg.tempWarnC, cfg.tempCritC));
+    x += 234.0f;
+
+    drawSep();
+    swprintf_s(buf, L"RAM %d%%", static_cast<int>(std::round(data.ramLoad)));
+    DrawTextStr(buf, D2D1::RectF(x, midY - 15.0f, x + 106.0f, midY + 15.0f), fmtSmall_, GetSemanticColor(cfg, data.ramLoad, cfg.loadWarnPct, cfg.loadCritPct));
+    x += 110.0f;
+
+    if (cfg.showDriveIo && x + 140.0f < win.width - 54.0f) {
+        drawSep();
+        swprintf_s(buf, L"R %.0f W %.0f MB/s", data.diskReadMbs, data.diskWriteMbs);
+        DrawTextStr(buf, D2D1::RectF(x, midY - 13.0f, win.width - 58.0f, midY + 13.0f), fmtTiny_, cfg.textMuted);
+    }
+
+    float gSize = std::min(38.0f, std::max(24.0f, win.height - 24.0f));
+    gearRect_ = D2D1::RectF(win.width - gSize - 14.0f, midY - gSize * 0.5f, win.width - 14.0f, midY + gSize * 0.5f);
+    DrawGearButton(gearRect_, cfg);
+
+    HRESULT hr = hwndTarget_->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET) {
+        DiscardResources();
+    }
+}
+
 void SensorRenderer::DrawGearButton(const D2D1_RECT_F& rect, const MonitorConfig& cfg) {
     float cx = (rect.left + rect.right) * 0.5f;
     float cy = (rect.top + rect.bottom) * 0.5f;
@@ -3114,6 +3310,10 @@ void SensorRenderer::SetGearHovered(bool hovered) {
 
 void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& data) {
     if (!CreateDeviceResources()) return;
+    if (cfg.miniOverlay) {
+        RenderMiniOverlay(cfg, data);
+        return;
+    }
 
     // Nur bei neuen Sensordaten / Hover / Config-Aenderung die 1920x1080 Szene neu zeichnen!
     if (cacheDirty_) {
@@ -3228,10 +3428,14 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
                 float bx1 = cCpu.right - 40.0f;
                 float rowY = cCpu.top + 150.0f;
                 if (cfg.showCpuTemp) {
-                    DrawProgressBar(D2D1::RectF(bx0, rowY, bx1, rowY + 26), data.cpuTempC, GetSemanticColor(cfg, data.cpuTempC, cfg.tempWarnC, cfg.tempCritC), cfg);
-                    DrawTextStr(L"CPU", D2D1::RectF(bx0, rowY + 34, bx0 + 180, rowY + 80), fmtLabel_, cfg.textMuted);
+                    ColorRGB cTempCol = GetSemanticColor(cfg, data.cpuTempC, cfg.tempWarnC, cfg.tempCritC);
+                    DrawProgressBar(D2D1::RectF(bx0, rowY, bx1, rowY + 26), data.cpuTempC, cTempCol, cfg);
+                    DrawTextStr(L"CPU", D2D1::RectF(bx0, rowY + 34, bx0 + 115, rowY + 80), fmtLabel_, cfg.textMuted);
+                    if (cfg.showTempSparkline && (bx1 - bx0) > 320.0f) {
+                        DrawTempSparkline(D2D1::RectF(bx0 + 118, rowY + 40, bx1 - 122, rowY + 74), data.cpuTempHistory, cTempCol);
+                    }
                     swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.cpuTempC)));
-                    DrawTextStr(buf, D2D1::RectF(bx0 + 180, rowY + 34, bx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
+                    DrawTextStr(buf, D2D1::RectF(bx1 - 118, rowY + 34, bx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
                     rowY += 116.0f;
                 }
                 if (cfg.showCpuClock) {
@@ -3274,10 +3478,14 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
                 float gx1 = cGpu.right - 40.0f;
                 float rowY = cGpu.top + 150.0f;
                 if (cfg.showGpuTemp) {
-                    DrawProgressBar(D2D1::RectF(gx0, rowY, gx1, rowY + 26), data.gpuTempC, GetSemanticColor(cfg, data.gpuTempC, cfg.tempWarnC, cfg.tempCritC), cfg);
-                    DrawTextStr(L"Temperature", D2D1::RectF(gx0, rowY + 34, gx0 + 230, rowY + 80), fmtLabel_, cfg.textMuted);
+                    ColorRGB gTempCol = GetSemanticColor(cfg, data.gpuTempC, cfg.tempWarnC, cfg.tempCritC);
+                    DrawProgressBar(D2D1::RectF(gx0, rowY, gx1, rowY + 26), data.gpuTempC, gTempCol, cfg);
+                    DrawTextStr(L"Temperature", D2D1::RectF(gx0, rowY + 34, gx0 + 195, rowY + 80), fmtLabel_, cfg.textMuted);
+                    if (cfg.showTempSparkline && (gx1 - gx0) > 360.0f) {
+                        DrawTempSparkline(D2D1::RectF(gx0 + 198, rowY + 40, gx1 - 122, rowY + 74), data.gpuTempHistory, gTempCol);
+                    }
                     swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.gpuTempC)));
-                    DrawTextStr(buf, D2D1::RectF(gx0 + 220, rowY + 34, gx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
+                    DrawTextStr(buf, D2D1::RectF(gx1 - 118, rowY + 34, gx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
                     rowY += 116.0f;
                 }
                 if (cfg.showGpuClock) {
@@ -3299,17 +3507,22 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
                         gpuFanBarPct > 0.5f ? GetSemanticColor(cfg, data.gpuFanRpm, cfg.fanWarnRpm, cfg.fanCritRpm) : cfg.gaugeTrack,
                         cfg
                     );
-                    DrawTextStr(L"Fan", D2D1::RectF(gx0, rowY + 34, gx0 + 130, rowY + 80), fmtLabel_, cfg.textMuted);
+                    DrawTextStr(L"Fan", D2D1::RectF(gx0, rowY + 34, gx0 + 96, rowY + 80), fmtLabel_, cfg.textMuted);
                     if (data.gpuFanRpm > 0.5f) {
-                        swprintf_s(buf, L"%d RPM", static_cast<int>(std::round(data.gpuFanRpm)));
+                        if (cfg.showGpuFanPct) {
+                            int fp = static_cast<int>(std::round(data.gpuFanPct > 0.5f ? data.gpuFanPct : std::clamp((data.gpuFanRpm / std::max(1.0f, cfg.gpuMaxFanRpm)) * 100.0f, 0.0f, 100.0f)));
+                            swprintf_s(buf, L"%d RPM (%d%%)", static_cast<int>(std::round(data.gpuFanRpm)), fp);
+                        } else {
+                            swprintf_s(buf, L"%d RPM", static_cast<int>(std::round(data.gpuFanRpm)));
+                        }
                     } else if (data.gpuFanPct > 0.5f) {
                         swprintf_s(buf, L"%d%%", static_cast<int>(std::round(data.gpuFanPct)));
                     } else if (data.hasLiveTempSensor && data.gpuTempC > 0.0f && data.gpuTempC < 58.0f) {
-                        swprintf_s(buf, L"0 RPM (Stop)");
+                        swprintf_s(buf, cfg.showGpuFanPct ? L"0 RPM (Zero-RPM)" : L"0 RPM (Stop)");
                     } else {
                         swprintf_s(buf, L"0 RPM");
                     }
-                    DrawTextStr(buf, D2D1::RectF(gx0 + 115, rowY + 34, gx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
+                    DrawTextStr(buf, D2D1::RectF(gx0 + 90, rowY + 34, gx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
                 }
             }
 
@@ -3413,10 +3626,14 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
                 DrawStorageIcon(cSto.left + 28.0f, cSto.top + 14.0f, icoSz, cfg.textPrimary);
                 stoTitleX = cSto.left + 28.0f + icoSz + 12.0f;
             }
-            DrawTextStr(L"Storage", D2D1::RectF(stoTitleX, cSto.top + 12, cSto.right - 150, cSto.top + 58), fmtTitleLarge_, cfg.textMuted);
+            DrawTextStr(L"Storage", D2D1::RectF(stoTitleX, cSto.top + 12, cSto.right - 290, cSto.top + 58), fmtTitleLarge_, cfg.textMuted);
+            if (cfg.showDriveIo) {
+                swprintf_s(buf, L"R %.0f · W %.0f MB/s", data.diskReadMbs, data.diskWriteMbs);
+                DrawTextStr(buf, D2D1::RectF(cSto.right - 340, cSto.top + 20, cSto.right - 148, cSto.top + 54), fmtTinyRight_, cfg.textMuted);
+            }
             if (nDrives > 0) {
                 swprintf_s(buf, L"%d %s", static_cast<int>(nDrives), (nDrives == 1) ? L"Laufwerk" : L"Laufwerke");
-                DrawTextStr(buf, D2D1::RectF(cSto.right - 170, cSto.top + 20, cSto.right - 28, cSto.top + 54), fmtTinyRight_, cfg.textMuted);
+                DrawTextStr(buf, D2D1::RectF(cSto.right - 146, cSto.top + 20, cSto.right - 28, cSto.top + 54), fmtTinyRight_, cfg.textMuted);
             }
 
             if (nDrives == 0) {
@@ -3578,6 +3795,8 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
 
 namespace {
     constexpr UINT WM_TELEMETRY_READY = WM_APP + 1;
+    constexpr UINT WM_TRAYICON = WM_APP + 2;
+    constexpr UINT TRAY_ICON_ID = 100;
     constexpr UINT IDM_RES_1080 = 1001;
     constexpr UINT IDM_RES_1440 = 1002;
     constexpr UINT IDM_RES_720  = 1003;
@@ -3588,6 +3807,10 @@ namespace {
     constexpr UINT IDM_FULLSCREEN = 1010;
     constexpr UINT IDM_TOPMOST = 1011;
     constexpr UINT IDM_RELOAD = 1012;
+    constexpr UINT IDM_MINI = 1013;
+    constexpr UINT IDM_TOGGLE_VIS = 1014;
+    constexpr UINT IDM_AUTOSTART = 1015;
+    constexpr UINT IDM_ADMIN = 1016;
     constexpr UINT IDM_EXIT = 1019;
 
     // Steuer-IDs fuer den nativen Einstellungen-Dialog
@@ -3610,6 +3833,13 @@ namespace {
     constexpr int IDC_SHOW_FPSGRAPH = 2026;
     constexpr int IDC_SHOW_SECONDS = 2027;
     constexpr int IDC_HIDE_IP = 2028;
+    constexpr int IDC_W_REMEMBER = 2030;
+    constexpr int IDC_W_TRAY = 2031;
+    constexpr int IDC_W_CLOSETRAY = 2032;
+    constexpr int IDC_W_AUTOSTART = 2033;
+    constexpr int IDC_W_MINI = 2034;
+    constexpr int IDC_W_ADMIN = 2035;
+    constexpr int IDC_BTN_ADMIN = 2036;
 
     // Anzeige auswaehlen: Karten & Einzelsensoren
     constexpr int IDC_MOD_CLOCK = 2101;
@@ -3643,6 +3873,9 @@ namespace {
     constexpr int IDC_S_NETSPARK = 2130;
     constexpr int IDC_S_DRIVENAMES = 2131;
     constexpr int IDC_S_DRIVETEMPS = 2132;
+    constexpr int IDC_S_DRIVEIO = 2133;
+    constexpr int IDC_S_GPUFANPCT = 2134;
+    constexpr int IDC_S_TEMPSPARK = 2135;
     constexpr int IDC_DRIVE_BASE = 2200; // Bis zu 16 erkannte Laufwerke
 
     constexpr int IDC_SAVE = 2050;
@@ -3659,6 +3892,10 @@ namespace {
     bool g_gearHover = false;
     bool g_inMoveSize = false;
     bool g_hasPendingFrame = false;
+    bool g_miniActive = false;
+    bool g_trayAdded = false;
+    RECT g_savedFullRect = { 60, 60, 1980, 1140 };
+    NOTIFYICONDATAW g_nid{};
     std::wstring g_iniPath;
     HWND g_mainHwnd = nullptr;
     HFONT g_dlgFont = nullptr;
@@ -3765,13 +4002,139 @@ namespace {
         }
     }
 
+    bool IsRunningAsAdmin() {
+        BOOL isAdmin = FALSE;
+        PSID adminGroup = nullptr;
+        SID_IDENTIFIER_AUTHORITY ntAuth = SECURITY_NT_AUTHORITY;
+        if (AllocateAndInitializeSid(&ntAuth, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+                                     0, 0, 0, 0, 0, 0, &adminGroup)) {
+            CheckTokenMembership(nullptr, adminGroup, &isAdmin);
+            FreeSid(adminGroup);
+        }
+        return isAdmin == TRUE;
+    }
+
+    bool RelaunchAsAdmin(HWND hwnd) {
+        wchar_t exePath[MAX_PATH] = {};
+        if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0) return false;
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.lpVerb = L"runas";
+        sei.lpFile = exePath;
+        sei.lpParameters = L"--elevated-tried";
+        sei.hwnd = hwnd;
+        sei.nShow = SW_SHOWNORMAL;
+        return ShellExecuteExW(&sei) == TRUE;
+    }
+
+    void SetAutostartRegistry(bool enable) {
+        HKEY hKey = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run", 0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS) {
+            return;
+        }
+        if (enable) {
+            wchar_t exePath[MAX_PATH] = {};
+            if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0) {
+                std::wstring quoted = L"\\"" + std::wstring(exePath) + L"\\"";
+                RegSetValueExW(hKey, L"PCMonitorStudio", 0, REG_SZ,
+                    reinterpret_cast<const BYTE*>(quoted.c_str()),
+                    static_cast<DWORD>((quoted.size() + 1) * sizeof(wchar_t)));
+            }
+        } else {
+            RegDeleteValueW(hKey, L"PCMonitorStudio");
+        }
+        RegCloseKey(hKey);
+    }
+
+    void AddTrayIcon(HWND hwnd) {
+        if (g_trayAdded || !g_cfg.enableTrayIcon) return;
+        g_nid = {};
+        g_nid.cbSize = sizeof(NOTIFYICONDATAW);
+        g_nid.hWnd = hwnd;
+        g_nid.uID = TRAY_ICON_ID;
+        g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        g_nid.uCallbackMessage = WM_TRAYICON;
+        g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wcscpy_s(g_nid.szTip, L"PC Monitor Studio");
+        if (Shell_NotifyIconW(NIM_ADD, &g_nid)) {
+            g_trayAdded = true;
+        }
+    }
+
+    void RemoveTrayIcon() {
+        if (!g_trayAdded) return;
+        Shell_NotifyIconW(NIM_DELETE, &g_nid);
+        g_trayAdded = false;
+    }
+
+    bool IsRectOnAnyMonitor(int x, int y, int w, int h) {
+        RECT rc = { x, y, x + std::max(120, w), y + std::max(60, h) };
+        return MonitorFromRect(&rc, MONITOR_DEFAULTTONULL) != nullptr;
+    }
+
+    void SaveWindowBoundsIfNeeded(HWND hwnd) {
+        if (!g_cfg.rememberPosition || g_isFullscreen || g_miniActive) return;
+        RECT rc{};
+        if (GetWindowRect(hwnd, &rc) && !IsIconic(hwnd)) {
+            g_cfg.windowX = rc.left;
+            g_cfg.windowY = rc.top;
+            g_cfg.width = std::max(400, static_cast<int>(rc.right - rc.left));
+            g_cfg.height = std::max(240, static_cast<int>(rc.bottom - rc.top));
+        }
+    }
+
     void ApplyWindowSize(HWND hwnd, int w, int h) {
         g_isFullscreen = false;
+        g_miniActive = false;
+        g_cfg.miniOverlay = false;
         g_cfg.width = w;
         g_cfg.height = h;
+        int wx = 60, wy = 60;
+        if (g_cfg.rememberPosition && g_cfg.windowX != -1 && g_cfg.windowY != -1 && IsRectOnAnyMonitor(g_cfg.windowX, g_cfg.windowY, w, h)) {
+            wx = g_cfg.windowX;
+            wy = g_cfg.windowY;
+        }
         DWORD style = g_cfg.borderless ? (WS_POPUP | WS_THICKFRAME | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
         SetWindowLongW(hwnd, GWL_STYLE, static_cast<LONG>(style));
-        SetWindowPos(hwnd, g_cfg.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 60, 60, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd, g_cfg.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, wx, wy, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    }
+
+    void ToggleMiniOverlay(HWND hwnd) {
+        if (!g_miniActive) {
+            if (!g_isFullscreen) {
+                GetWindowRect(hwnd, &g_savedFullRect);
+                SaveWindowBoundsIfNeeded(hwnd);
+            }
+            g_isFullscreen = false;
+            g_miniActive = true;
+            {
+                std::lock_guard<std::mutex> lk(g_cfgMutex);
+                g_cfg.miniOverlay = true;
+            }
+            DWORD style = WS_POPUP | WS_THICKFRAME | WS_VISIBLE;
+            SetWindowLongW(hwnd, GWL_STYLE, static_cast<LONG>(style));
+            int mw = 920, mh = 92;
+            int mx = static_cast<int>(g_savedFullRect.left);
+            int my = static_cast<int>(g_savedFullRect.top);
+            if (!IsRectOnAnyMonitor(mx, my, mw, mh)) { mx = 40; my = 40; }
+            SetWindowPos(hwnd, HWND_TOPMOST, mx, my, mw, mh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        } else {
+            g_miniActive = false;
+            {
+                std::lock_guard<std::mutex> lk(g_cfgMutex);
+                g_cfg.miniOverlay = false;
+            }
+            int w = std::max(400, static_cast<int>(g_savedFullRect.right - g_savedFullRect.left));
+            int h = std::max(240, static_cast<int>(g_savedFullRect.bottom - g_savedFullRect.top));
+            if (w < 400) w = g_cfg.width;
+            if (h < 240) h = g_cfg.height;
+            DWORD style = g_cfg.borderless ? (WS_POPUP | WS_THICKFRAME | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+            SetWindowLongW(hwnd, GWL_STYLE, static_cast<LONG>(style));
+            SetWindowPos(hwnd, g_cfg.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                g_savedFullRect.left, g_savedFullRect.top, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        }
+        g_renderer.InvalidateCache();
+        InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     void ToggleFullscreen(HWND hwnd) {
@@ -3883,7 +4246,7 @@ namespace {
                 addChk(L"Hardware auto-erkennen", IDC_AUTODETECT, 226, y, 200, g_cfg.autoDetect); y += 25;
                 addChk(L"Sekunden anzeigen", IDC_SHOW_SECONDS, 18, y, 200, g_cfg.showSeconds);
                 addChk(L"IP-Adresse verbergen", IDC_HIDE_IP, 226, y, 200, g_cfg.hideIp); y += 25;
-                addChk(L"LibreHardwareMonitor nutzen", IDC_LHM_ENABLE, 18, y, 250, g_cfg.lhmHttpEnabled); y += 34;
+                addChk(L"LibreHardwareMonitor nutzen", IDC_LHM_ENABLE, 18, y, 250, g_cfg.lhmHttpEnabled); y += 30;
 
                 MakeCtrl(dlg, L"STATIC", L"LHM Port:", 0, 18, y + 3, 80, 22, 0);
                 MakeCtrl(dlg, L"EDIT", L"", ES_NUMBER, 98, y, 76, 24, IDC_LHM_PORT);
@@ -3892,11 +4255,20 @@ namespace {
                 MakeCtrl(dlg, L"STATIC", L"Update (ms):", 0, 198, y + 3, 95, 22, 0);
                 MakeCtrl(dlg, L"EDIT", L"", ES_NUMBER, 295, y, 100, 24, IDC_REFRESH);
                 SetCtrlTextInt(dlg, IDC_REFRESH, g_cfg.refreshMs);
-                y += 32;
+                y += 30;
 
                 MakeCtrl(dlg, L"STATIC", L"GPU Max-Fan (RPM):", 0, 18, y + 3, 150, 22, 0);
                 MakeCtrl(dlg, L"EDIT", L"", ES_NUMBER, 175, y, 100, 24, IDC_GPU_MAXFAN);
                 SetCtrlTextInt(dlg, IDC_GPU_MAXFAN, static_cast<int>(g_cfg.gpuMaxFanRpm));
+                y += 32;
+
+                MakeCtrl(dlg, L"BUTTON", L"Windows-Integration", BS_GROUPBOX, 18, y, 408, 108, 0);
+                addChk(L"Pos. & Monitor merken", IDC_W_REMEMBER, 30, y + 22, 185, g_cfg.rememberPosition);
+                addChk(L"Tray-Icon aktivieren", IDC_W_TRAY, 226, y + 22, 185, g_cfg.enableTrayIcon);
+                addChk(L"In Tray schließen", IDC_W_CLOSETRAY, 30, y + 46, 185, g_cfg.closeToTray);
+                addChk(L"Autostart (Windows)", IDC_W_AUTOSTART, 226, y + 46, 185, g_cfg.autostart);
+                addChk(L"Mini-Overlay (F10)", IDC_W_MINI, 30, y + 70, 185, g_cfg.miniOverlay);
+                addChk(L"Admin beim Start", IDC_W_ADMIN, 226, y + 70, 185, g_cfg.requireAdmin);
 
                 // Rechte Spalte: Anzeige auswaehlen (Karten & Einzelsensoren)
                 int rx = 452;
@@ -3938,22 +4310,30 @@ namespace {
                 ry += 276;
 
                 // Erkannte Festplatten dynamisch als Checkboxen!
-                MakeCtrl(dlg, L"BUTTON", L"Erkannte Festplatten (einzeln auswählbar)", BS_GROUPBOX, rx, ry, 340, 134, 0);
-                addChk(L"Namen (HHD/SSD/NVME)", IDC_S_DRIVENAMES, rx + 14, ry + 20, 210, g_cfg.showDriveNames);
-                addChk(L"Temp (°C)", IDC_S_DRIVETEMPS, rx + 232, ry + 20, 96, g_cfg.showDriveTemps);
+                MakeCtrl(dlg, L"BUTTON", L"Erkannte Festplatten (einzeln auswählbar)", BS_GROUPBOX, rx, ry, 340, 146, 0);
+                addChk(L"Namen", IDC_S_DRIVENAMES, rx + 14, ry + 20, 74, g_cfg.showDriveNames);
+                addChk(L"Temp °C", IDC_S_DRIVETEMPS, rx + 92, ry + 20, 78, g_cfg.showDriveTemps);
+                addChk(L"R/W MB/s", IDC_S_DRIVEIO, rx + 174, ry + 20, 82, g_cfg.showDriveIo);
+                addChk(L"Fan %", IDC_S_GPUFANPCT, rx + 260, ry + 20, 68, g_cfg.showGpuFanPct);
+                addChk(L"Temp-Verlauf (Mini-Diagramm CPU/GPU)", IDC_S_TEMPSPARK, rx + 14, ry + 42, 310, g_cfg.showTempSparkline);
                 for (size_t i = 0; i < g_snapshot.drives.size() && i < 8; ++i) {
                     const auto& d = g_snapshot.drives[i];
                     std::wstring cap = d.label;
                     if (!d.volumeName.empty()) cap += L" " + d.volumeName;
                     int dx = rx + 14 + ((i % 2) * 160);
-                    int dy = ry + 44 + static_cast<int>(i / 2) * 21;
+                    int dy = ry + 66 + static_cast<int>(i / 2) * 19;
                     addChk(cap.c_str(), IDC_DRIVE_BASE + static_cast<int>(i), dx, dy, 155, !IsDriveHidden(g_cfg, d.label));
                 }
 
                 // Buttons unten
-                MakeCtrl(dlg, L"BUTTON", L"Speichern & Anwenden", BS_DEFPUSHBUTTON, 18, 562, 180, 34, IDC_SAVE);
-                MakeCtrl(dlg, L"BUTTON", L"config.ini öffnen", 0, 210, 562, 136, 34, IDC_OPEN_INI);
-                MakeCtrl(dlg, L"BUTTON", L"Abbrechen", 0, 692, 562, 100, 34, IDC_CANCEL);
+                MakeCtrl(dlg, L"BUTTON", L"Speichern & Anwenden", BS_DEFPUSHBUTTON, 18, 574, 180, 34, IDC_SAVE);
+                MakeCtrl(dlg, L"BUTTON", L"config.ini öffnen", 0, 210, 574, 136, 34, IDC_OPEN_INI);
+                {
+                    bool adminNow = IsRunningAsAdmin();
+                    HWND btnAdm = MakeCtrl(dlg, L"BUTTON", adminNow ? L"Admin aktiv" : L"Als Admin neu starten", 0, 358, 574, 180, 34, IDC_BTN_ADMIN);
+                    if (adminNow) EnableWindow(btnAdm, FALSE);
+                }
+                MakeCtrl(dlg, L"BUTTON", L"Abbrechen", 0, 692, 574, 100, 34, IDC_CANCEL);
                 return 0;
             }
             case WM_COMMAND: {
@@ -3970,6 +4350,13 @@ namespace {
                 }
                 if (id == IDC_OPEN_INI) {
                     ShellExecuteW(dlg, L"open", g_iniPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    return 0;
+                }
+                if (id == IDC_BTN_ADMIN) {
+                    if (RelaunchAsAdmin(dlg)) {
+                        DestroyWindow(dlg);
+                        if (g_mainHwnd) DestroyWindow(g_mainHwnd);
+                    }
                     return 0;
                 }
                 if (id == IDC_CANCEL) {
@@ -4007,6 +4394,14 @@ namespace {
                     g_cfg.hideIp = isChk(IDC_HIDE_IP);
                     g_cfg.lhmHttpEnabled = isChk(IDC_LHM_ENABLE);
 
+                    g_cfg.rememberPosition = isChk(IDC_W_REMEMBER);
+                    g_cfg.enableTrayIcon = isChk(IDC_W_TRAY);
+                    g_cfg.closeToTray = isChk(IDC_W_CLOSETRAY);
+                    g_cfg.autostart = isChk(IDC_W_AUTOSTART);
+                    bool wantMini = isChk(IDC_W_MINI);
+                    g_cfg.requireAdmin = isChk(IDC_W_ADMIN);
+                    SetAutostartRegistry(g_cfg.autostart);
+
                     g_cfg.showClockCard = isChk(IDC_MOD_CLOCK);
                     g_cfg.showFpsCard = isChk(IDC_MOD_FPS);
                     g_cfg.showCpuCard = isChk(IDC_MOD_CPU);
@@ -4038,6 +4433,9 @@ namespace {
                     g_cfg.showNetSparkline = isChk(IDC_S_NETSPARK);
                     g_cfg.showDriveNames = isChk(IDC_S_DRIVENAMES);
                     g_cfg.showDriveTemps = isChk(IDC_S_DRIVETEMPS);
+                    g_cfg.showDriveIo = isChk(IDC_S_DRIVEIO);
+                    g_cfg.showGpuFanPct = isChk(IDC_S_GPUFANPCT);
+                    g_cfg.showTempSparkline = isChk(IDC_S_TEMPSPARK);
 
                     std::wstring hidden;
                     for (size_t i = 0; i < g_snapshot.drives.size() && i < 8; ++i) {
@@ -4049,6 +4447,7 @@ namespace {
                         }
                     }
                     g_cfg.hiddenDrives = hidden;
+                    g_cfg.miniOverlay = wantMini;
 
                     SaveConfigIni(g_iniPath, g_cfg);
 
@@ -4059,8 +4458,11 @@ namespace {
                     g_workerCv.notify_all();
 
                     if (g_mainHwnd) {
-                        if (wantFs && !g_isFullscreen) ToggleFullscreen(g_mainHwnd);
-                        else ApplyWindowSize(g_mainHwnd, g_cfg.width, g_cfg.height);
+                        if (g_cfg.enableTrayIcon) AddTrayIcon(g_mainHwnd);
+                        else RemoveTrayIcon();
+                        if (wantMini != g_miniActive) ToggleMiniOverlay(g_mainHwnd);
+                        else if (wantFs && !g_isFullscreen) ToggleFullscreen(g_mainHwnd);
+                        else if (!g_miniActive) ApplyWindowSize(g_mainHwnd, g_cfg.width, g_cfg.height);
                         g_renderer.InvalidateCache();
                         InvalidateRect(g_mainHwnd, nullptr, FALSE);
                     }
@@ -4105,7 +4507,7 @@ namespace {
         g_settingsOpen = true;
         RECT rcOwner{};
         GetWindowRect(owner, &rcOwner);
-        int dw = 820, dh = 650;
+        int dw = 820, dh = 664;
         int dx = rcOwner.left + ((rcOwner.right - rcOwner.left) - dw) / 2;
         int dy = rcOwner.top + ((rcOwner.bottom - rcOwner.top) - dh) / 2;
         dx = std::max(20, dx);
@@ -4131,6 +4533,8 @@ namespace {
     void ShowContextMenu(HWND hwnd, POINT pt) {
         HMENU menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, IDM_SETTINGS, L"Einstellungen... (Zahnrad / S)");
+        AppendMenuW(menu, MF_STRING | (g_miniActive ? MF_CHECKED : 0), IDM_MINI, L"Mini-Overlay-Modus (F10)");
+        AppendMenuW(menu, MF_STRING | (IsWindowVisible(hwnd) ? 0 : MF_CHECKED), IDM_TOGGLE_VIS, IsWindowVisible(hwnd) ? L"In Tray verstecken" : L"Fenster anzeigen");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, IDM_RES_1080, L"1920 x 1080 (Full HD)");
         AppendMenuW(menu, MF_STRING, IDM_RES_1440, L"2560 x 1440 (QHD)");
@@ -4141,9 +4545,14 @@ namespace {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING | (g_isFullscreen ? MF_CHECKED : 0), IDM_FULLSCREEN, L"Vollbild (F11)");
         AppendMenuW(menu, MF_STRING | (g_cfg.alwaysOnTop ? MF_CHECKED : 0), IDM_TOPMOST, L"Immer im Vordergrund (F12)");
+        AppendMenuW(menu, MF_STRING | (g_cfg.autostart ? MF_CHECKED : 0), IDM_AUTOSTART, L"Autostart mit Windows");
+        if (!IsRunningAsAdmin()) {
+            AppendMenuW(menu, MF_STRING, IDM_ADMIN, L"Als Administrator neu starten");
+        }
         AppendMenuW(menu, MF_STRING, IDM_RELOAD, L"config.ini neu laden (R)");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, IDM_EXIT, L"Beenden (Esc)");
+        SetForegroundWindow(hwnd);
         TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
         DestroyMenu(menu);
     }
@@ -4153,9 +4562,37 @@ namespace {
             case WM_CREATE: {
                 g_mainHwnd = hwnd;
                 g_renderer.Initialize(hwnd);
+                AddTrayIcon(hwnd);
                 g_stopWorker = false;
                 g_workerThread = std::thread(TelemetryWorkerProc);
-                if (g_cfg.fullscreen) ToggleFullscreen(hwnd);
+                if (g_cfg.miniOverlay) ToggleMiniOverlay(hwnd);
+                else if (g_cfg.fullscreen) ToggleFullscreen(hwnd);
+                return 0;
+            }
+            case WM_TRAYICON: {
+                if (lParam == WM_LBUTTONUP || lParam == WM_LBUTTONDBLCLK) {
+                    if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+                        SetForegroundWindow(hwnd);
+                    } else {
+                        ShowWindow(hwnd, SW_SHOW);
+                        g_windowHiddenOrMin = false;
+                        SetForegroundWindow(hwnd);
+                        g_workerCv.notify_all();
+                    }
+                } else if (lParam == WM_RBUTTONUP) {
+                    POINT pt{};
+                    GetCursorPos(&pt);
+                    ShowContextMenu(hwnd, pt);
+                }
+                return 0;
+            }
+            case WM_CLOSE: {
+                if (g_cfg.enableTrayIcon && g_cfg.closeToTray) {
+                    ShowWindow(hwnd, SW_HIDE);
+                    g_windowHiddenOrMin = true;
+                    return 0;
+                }
+                DestroyWindow(hwnd);
                 return 0;
             }
             case WM_ERASEBKGND: {
@@ -4168,6 +4605,10 @@ namespace {
             }
             case WM_EXITSIZEMOVE: {
                 g_inMoveSize = false;
+                SaveWindowBoundsIfNeeded(hwnd);
+                if (g_cfg.rememberPosition && !g_isFullscreen && !g_miniActive) {
+                    SaveConfigIni(g_iniPath, g_cfg);
+                }
                 if (g_hasPendingFrame) {
                     g_hasPendingFrame = false;
                     {
@@ -4207,7 +4648,7 @@ namespace {
                 return 0;
             }
             case WM_NCHITTEST: {
-                if (g_cfg.borderless && !g_isFullscreen) {
+                if ((g_cfg.borderless || g_miniActive) && !g_isFullscreen) {
                     POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
                     ScreenToClient(hwnd, &pt);
                     RECT rc{};
@@ -4293,9 +4734,17 @@ namespace {
                 ShowContextMenu(hwnd, pt);
                 return 0;
             }
+            case WM_SYSKEYDOWN: {
+                if (wParam == VK_F10) {
+                    ToggleMiniOverlay(hwnd);
+                    return 0;
+                }
+                break;
+            }
             case WM_KEYDOWN: {
-                if (wParam == VK_ESCAPE) PostQuitMessage(0);
+                if (wParam == VK_ESCAPE) DestroyWindow(hwnd);
                 else if (wParam == 'S') OpenSettingsDialog(hwnd);
+                else if (wParam == VK_F10) ToggleMiniOverlay(hwnd);
                 else if (wParam == VK_F11) ToggleFullscreen(hwnd);
                 else if (wParam == VK_F12) {
                     g_cfg.alwaysOnTop = !g_cfg.alwaysOnTop;
@@ -4315,6 +4764,26 @@ namespace {
             case WM_COMMAND: {
                 switch (LOWORD(wParam)) {
                     case IDM_SETTINGS: OpenSettingsDialog(hwnd); break;
+                    case IDM_MINI: ToggleMiniOverlay(hwnd); break;
+                    case IDM_TOGGLE_VIS:
+                        if (IsWindowVisible(hwnd)) {
+                            ShowWindow(hwnd, SW_HIDE);
+                            g_windowHiddenOrMin = true;
+                        } else {
+                            ShowWindow(hwnd, SW_SHOW);
+                            g_windowHiddenOrMin = false;
+                            SetForegroundWindow(hwnd);
+                            g_workerCv.notify_all();
+                        }
+                        break;
+                    case IDM_AUTOSTART:
+                        g_cfg.autostart = !g_cfg.autostart;
+                        SetAutostartRegistry(g_cfg.autostart);
+                        SaveConfigIni(g_iniPath, g_cfg);
+                        break;
+                    case IDM_ADMIN:
+                        if (RelaunchAsAdmin(hwnd)) DestroyWindow(hwnd);
+                        break;
                     case IDM_RES_1080: ApplyWindowSize(hwnd, 1920, 1080); SaveConfigIni(g_iniPath, g_cfg); break;
                     case IDM_RES_1440: ApplyWindowSize(hwnd, 2560, 1440); SaveConfigIni(g_iniPath, g_cfg); break;
                     case IDM_RES_720:  ApplyWindowSize(hwnd, 1280, 720);  SaveConfigIni(g_iniPath, g_cfg); break;
@@ -4337,11 +4806,14 @@ namespace {
                         g_renderer.InvalidateCache();
                         InvalidateRect(hwnd, nullptr, FALSE);
                         break;
-                    case IDM_EXIT: PostQuitMessage(0); break;
+                    case IDM_EXIT: DestroyWindow(hwnd); break;
                 }
                 return 0;
             }
             case WM_DESTROY: {
+                SaveWindowBoundsIfNeeded(hwnd);
+                if (g_cfg.rememberPosition) SaveConfigIni(g_iniPath, g_cfg);
+                RemoveTrayIcon();
                 g_stopWorker = true;
                 g_workerCv.notify_all();
                 if (g_workerThread.joinable()) g_workerThread.join();
@@ -4355,10 +4827,17 @@ namespace {
     }
 }
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
     SetProcessDPIAware();
     g_iniPath = GetExeDir() + L"\\\\config.ini";
     LoadConfigIni(g_iniPath, g_cfg);
+
+    std::wstring cmd(lpCmdLine ? lpCmdLine : L"");
+    if (g_cfg.requireAdmin && !IsRunningAsAdmin() && cmd.find(L"--elevated-tried") == std::wstring::npos) {
+        if (RelaunchAsAdmin(nullptr)) {
+            return 0;
+        }
+    }
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -4371,12 +4850,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     DWORD style = g_cfg.borderless ? (WS_POPUP | WS_THICKFRAME) : WS_OVERLAPPEDWINDOW;
     DWORD exStyle = g_cfg.alwaysOnTop ? WS_EX_TOPMOST : 0;
 
+    int startX = CW_USEDEFAULT, startY = CW_USEDEFAULT;
+    if (g_cfg.rememberPosition && g_cfg.windowX != -1 && g_cfg.windowY != -1 &&
+        IsRectOnAnyMonitor(g_cfg.windowX, g_cfg.windowY, g_cfg.width, g_cfg.height)) {
+        startX = g_cfg.windowX;
+        startY = g_cfg.windowY;
+    }
+
     HWND hwnd = CreateWindowExW(
         exStyle,
         wc.lpszClassName,
         g_cfg.title.c_str(),
         style,
-        CW_USEDEFAULT, CW_USEDEFAULT,
+        startX, startY,
         g_cfg.width, g_cfg.height,
         nullptr, nullptr, hInstance, nullptr
     );
@@ -4415,9 +4901,11 @@ Ein schnelles, natives **C++17 Hardware-Monitoring-Panel** mit **Direct2D & Dire
 ## Tastenkürzel & Bedienung
 - **Zahnrad-Button (oben rechts)** oder Taste **S**: Öffnet den integrierten **Einstellungen-Dialog** (Auflösung, Skalierung, Farbschema, Layout, VRAM/FPS-Graph, Auto-Erkennung, LibreHardwareMonitor-Port, Update-Intervall & direktes Speichern in \`config.ini\`).
 - **Rechtsklick** ins Fenster: Einstellungen oder Auflösung schnell umschalten (\`1920×1080\`, \`2560×1440\`, \`1280×720\`, \`1024×600\`, \`800×480\`, \`1920×480\`).
-- **Maus ziehen**: Fenster frei auf jeden Monitor verschieben (bei rahmenlosem Fenster).
+- **Maus ziehen**: Fenster frei auf jeden Monitor verschieben (Position & Monitor werden automatisch gespeichert).
+- **F10**: Kompakter **Mini-Overlay-Modus** (FPS, CPU, GPU, RAM, Disk R/W) ein / aus.
 - **F11**: Vollbild ein / aus.
 - **F12**: Immer im Vordergrund ein / aus.
+- **System-Tray-Icon**: Linksklick zeigt das Fenster, Rechtsklick öffnet das Schnellmenü (Mini-Overlay, Autostart, Admin-Neustart, Beenden).
 - **R**: \`config.ini\` live neu laden (ohne Neustart!).
 - **Esc**: Programm beenden.
 
