@@ -1,0 +1,177 @@
+export type BarStyle = 'glossy' | 'flat' | 'segmented';
+export type ScaleMode = 'fit' | 'stretch';
+export type LayoutMode = 'classic' | 'enhanced';
+export type SimProfile = 'screenshot' | 'idle' | 'gaming' | 'stress' | 'live';
+export type ActiveView = 'preview' | 'code' | 'guide';
+
+export interface DriveConfig {
+  label: string;
+  usedPercent: number;
+  totalLabel: string;
+  freeGb: number;
+  tempC?: number;
+  enabled?: boolean;
+}
+
+export interface ColorTheme {
+  id: string;
+  name: string;
+  background: string;
+  cardBg: string;
+  cardBorder: string;
+  textPrimary: string;
+  textMuted: string;
+  gaugeTrack: string;
+  gaugeAccent: string;
+  fpsColor: string;
+  barGood: string;
+  barWarn: string;
+  barCrit: string;
+  netDown: string;
+  netUp: string;
+}
+
+export interface MonitorConfig {
+  windowTitle: string;
+  width: number;
+  height: number;
+  scaleMode: ScaleMode;
+  layoutMode: LayoutMode;
+  refreshMs: number;
+  alwaysOnTop: boolean;
+  borderless: boolean;
+  fullscreenOnStart: boolean;
+  useLiveClock: boolean;
+  showSeconds: boolean;
+  use24Hour: boolean;
+
+  // Hardware auto-detection & labels
+  autoDetectHardware: boolean;
+  cpuName: string;
+  cpuMaxClockMhz: number;
+  cpuMaxFanRpm: number;
+  cpuTdpW: number;
+
+  gpuName: string;
+  gpuMaxClockMhz: number;
+  gpuMaxFanRpm: number;
+  gpuVramTotalMb: number;
+  gpuTdpW: number;
+
+  ramSpec: string;
+  ramTotalMb: number;
+
+  motherboardName: string;
+  monitorRefreshHz: number;
+  networkIp: string;
+  hideIp: boolean;
+
+  drives: DriveConfig[];
+
+  // Thresholds
+  tempWarnC: number;
+  tempCritC: number;
+  loadWarnPct: number;
+  loadCritPct: number;
+  fanWarnRpm: number;
+  fanCritRpm: number;
+
+  // Visual styling
+  barStyle: BarStyle;
+  cardRadius: number;
+  borderWidth: number;
+  paddingScale: number;
+  fontScale: number;
+  showIcons: boolean;
+  showFpsGraph: boolean;
+  showNetSparkline: boolean;
+  showPeakValues: boolean;
+  showVramBar: boolean;
+
+  // Module visibility toggles (cards)
+  showClockCard: boolean;
+  showFpsCard: boolean;
+  showCpuCard: boolean;
+  showGpuCard: boolean;
+  showRamCard: boolean;
+  showNetworkCard: boolean;
+  showStorageCard: boolean;
+
+  // Individual sensor visibility toggles
+  showClockDate: boolean;
+  showVolume: boolean;
+  showMotherboard: boolean;
+  showBoardTemp: boolean;
+  showMonitorHz: boolean;
+  showVramTop: boolean;
+  showCpuPower: boolean;
+  showCpuTemp: boolean;
+  showCpuClock: boolean;
+  showCpuFan: boolean;
+  showGpuPower: boolean;
+  showGpuTemp: boolean;
+  showGpuClock: boolean;
+  showGpuFan: boolean;
+  showRamSpec: boolean;
+  showRamUsedFree: boolean;
+  showNetIp: boolean;
+  showNetDown: boolean;
+  showNetUp: boolean;
+  showDriveNames: boolean;
+
+  theme: ColorTheme;
+}
+
+export interface TelemetryData {
+  cpuLoad: number;
+  cpuPowerW: number;
+  cpuTempC: number;
+  cpuClockMhz: number;
+  cpuFanRpm: number;
+  cpuPeakTempC: number;
+
+  gpuLoad: number;
+  gpuPowerW: number;
+  gpuTempC: number;
+  gpuHotspotC: number;
+  gpuClockMhz: number;
+  gpuFanRpm: number;
+  gpuVramUsedMb: number;
+  gpuPeakTempC: number;
+
+  ramLoad: number;
+  ramUsedMb: number;
+  ramFreeMb: number;
+
+  fps: number;
+  fpsLow1: number;
+  fpsAvg?: number;
+  fpsHigh?: number;
+  fpsHistory: number[];
+
+  boardTempC: number;
+  volumePct: number;
+
+  netDownKbs: number;
+  netUpKbs: number;
+  netPingMs: number;
+  netHistoryDown: number[];
+  netHistoryUp: number[];
+
+  driveUsage: number[];
+}
+
+export interface GeneratedFile {
+  path: string;
+  name: string;
+  language: 'cpp' | 'cmake' | 'ini' | 'bat' | 'md';
+  description: string;
+  content: string;
+}
+
+export interface ResolutionPreset {
+  label: string;
+  width: number;
+  height: number;
+  category: string;
+}

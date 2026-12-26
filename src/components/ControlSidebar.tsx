@@ -1,0 +1,900 @@
+import { useState } from 'react';
+import {
+  Cpu,
+  Download,
+  Gauge,
+  Monitor,
+  Palette,
+  Plus,
+  RotateCcw,
+  SlidersHorizontal,
+  Trash2,
+} from 'lucide-react';
+import { COLOR_THEMES, RESOLUTION_PRESETS, createConfigIni } from '../data/defaults';
+import type { BarStyle, MonitorConfig, SimProfile } from '../types/monitor';
+
+export type SidebarTabId = 'resolution' | 'sensors' | 'hardware' | 'design' | 'thresholds';
+
+interface ControlSidebarProps {
+  config: MonitorConfig;
+  onChange: (next: MonitorConfig) => void;
+  onReset: () => void;
+  simProfile: SimProfile;
+  onSimProfileChange: (profile: SimProfile) => void;
+  activeTab?: SidebarTabId;
+  onTabChange?: (tab: SidebarTabId) => void;
+}
+
+export function ControlSidebar({
+  config,
+  onChange,
+  onReset,
+  simProfile,
+  onSimProfileChange,
+  activeTab: controlledTab,
+  onTabChange,
+}: ControlSidebarProps) {
+  const [internalTab, setInternalTab] = useState<SidebarTabId>('resolution');
+  const activeTab = controlledTab ?? internalTab;
+  const setActiveTab = (t: SidebarTabId) => {
+    setInternalTab(t);
+    onTabChange?.(t);
+  };
+
+  const update = <K extends keyof MonitorConfig>(key: K, value: MonitorConfig[K]) => {
+    onChange({ ...config, [key]: value });
+  };
+
+  const updateTheme = (key: keyof MonitorConfig['theme'], value: string) => {
+    onChange({ ...config, theme: { ...config.theme, id: 'custom', name: 'Eigene Farben', [key]: value } });
+  };
+
+  const updateDrive = (idx: number, field: 'label' | 'totalLabel' | 'usedPercent' | 'freeGb' | 'tempC' | 'enabled', value: string | number | boolean) => {
+    const nextDrives = config.drives.map((d, i) => (i === idx ? { ...d, [field]: value } : d));
+    update('drives', nextDrives);
+  };
+
+  const addDrive = () => {
+    if (config.drives.length >= 12) return;
+    const usedLetters = new Set(config.drives.map((d) => d.label.charAt(0).toUpperCase()));
+    const candidates = 'CDEFGHIJKLMNOPQRSTUVWXYZ';
+    let letter = 'H';
+    for (const ch of candidates) {
+      if (!usedLetters.has(ch)) {
+        letter = ch;
+        break;
+      }
+    }
+    update('drives', [
+      ...config.drives,
+      { label: `${letter}:\\`, usedPercent: 22, totalLabel: '2 TB SSD', freeGb: 1450, tempC: 34, enabled: true },
+    ]);
+  };
+
+  const removeDrive = (idx: number) => {
+    if (config.drives.length <= 1) return;
+    update('drives', config.drives.filter((_, i) => i !== idx));
+  };
+
+  const setAllSensors = (on: boolean) => {
+    onChange({
+      ...config,
+      showClockCard: on,
+      showFpsCard: on,
+      showCpuCard: on,
+      showGpuCard: on,
+      showRamCard: on,
+      showNetworkCard: on,
+      showStorageCard: on,
+      showClockDate: true,
+      showVolume: on,
+      showMotherboard: on,
+      showBoardTemp: on,
+      showMonitorHz: on,
+      showVramTop: on,
+      showFpsGraph: on,
+      showCpuPower: on,
+      showCpuTemp: on,
+      showCpuClock: on,
+      showCpuFan: on,
+      showGpuPower: on,
+      showGpuTemp: on,
+      showGpuClock: on,
+      showGpuFan: on,
+      showVramBar: on,
+      showPeakValues: on,
+      showRamSpec: on,
+      showRamUsedFree: on,
+      showNetIp: on,
+      showNetDown: on,
+      showNetUp: on,
+      showNetSparkline: on,
+      showDriveNames: on,
+      drives: config.drives.map((d) => ({ ...d, enabled: true })),
+    });
+  };
+
+  const setGamingPreset = () => {
+    onChange({
+      ...config,
+      showClockCard: false,
+      showFpsCard: true,
+      showCpuCard: true,
+      showGpuCard: true,
+      showRamCard: false,
+      showNetworkCard: false,
+      showStorageCard: false,
+      showFpsGraph: true,
+      showCpuPower: true,
+      showCpuTemp: true,
+      showCpuClock: true,
+      showCpuFan: true,
+      showGpuPower: true,
+      showGpuTemp: true,
+      showGpuClock: true,
+      showGpuFan: true,
+      showVramBar: true,
+      showPeakValues: true,
+    });
+  };
+
+  const downloadIni = () => {
+    const blob = new Blob([createConfigIni(config)], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'config.ini';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const tabs: { id: SidebarTabId; label: string; icon: typeof Monitor }[] = [
+    { id: 'resolution', label: 'Bild', icon: Monitor },
+    { id: 'sensors', label: 'Sensoren', icon: SlidersHorizontal },
+    { id: 'hardware', label: 'Hardware', icon: Cpu },
+    { id: 'design', label: 'Design', icon: Palette },
+    { id: 'thresholds', label: 'Limits', icon: Gauge },
+  ];
+
+  return (
+    <aside className="flex flex-col bg-[#0d1016] border-l border-zinc-800/90 h-full overflow-hidden">
+      {/* Simulation profile strip */}
+      <div className="px-4 py-3 border-b border-zinc-800/90">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-medium text-zinc-400">Vorschau-Lastprofil</span>
+          <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
+            {config.width}×{config.height}
+          </span>
+        </div>
+        <div className="grid grid-cols-5 gap-1 bg-zinc-950/90 p-1 rounded-md border border-zinc-800/70">
+          {(
+            [
+              { id: 'screenshot', label: 'Foto' },
+              { id: 'idle', label: 'Idle' },
+              { id: 'gaming', label: 'Game' },
+              { id: 'stress', label: 'Last' },
+              { id: 'live', label: 'Live' },
+            ] as { id: SimProfile; label: string }[]
+          ).map((p) => (
+            <button
+              key={p.id}
+              onClick={() => onSimProfileChange(p.id)}
+              className={`px-1 py-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                simProfile === p.id
+                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                  : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Section tabs */}
+      <div className="grid grid-cols-5 border-b border-zinc-800/90 bg-[#0b0d12]">
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex flex-col items-center gap-1 py-2.5 text-[10px] font-medium border-b-2 transition-colors whitespace-nowrap ${
+                active
+                  ? 'border-sky-400 text-zinc-100 bg-zinc-900/50'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              <Icon size={14} />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Scrollable controls */}
+      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
+        {activeTab === 'resolution' && (
+          <>
+            <div>
+              <h3 className="text-xs font-semibold text-zinc-200 mb-2.5">Auflösung wählen</h3>
+              <div className="grid grid-cols-2 gap-1.5">
+                {RESOLUTION_PRESETS.map((preset) => {
+                  const isActive = config.width === preset.width && config.height === preset.height;
+                  return (
+                    <button
+                      key={`${preset.width}x${preset.height}`}
+                      onClick={() => onChange({ ...config, width: preset.width, height: preset.height })}
+                      className={`px-2.5 py-2 text-left rounded-md border transition-colors ${
+                        isActive
+                          ? 'bg-sky-500/15 border-sky-400/70 text-zinc-100'
+                          : 'bg-zinc-900/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="text-xs font-medium leading-tight truncate">{preset.label}</div>
+                      <div className="text-[11px] font-mono text-zinc-400 tabular-nums mt-0.5">
+                        {preset.width} × {preset.height}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800/80">
+              <h3 className="text-xs font-semibold text-zinc-200 mb-2.5">Eigene Größe (px)</h3>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="block">
+                  <span className="text-[11px] text-zinc-400 block mb-1">Breite</span>
+                  <input
+                    type="number"
+                    min={400}
+                    max={7680}
+                    step={10}
+                    value={config.width}
+                    onChange={(e) => update('width', Math.max(400, Math.min(7680, Number(e.target.value) || 1920)))}
+                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-zinc-950 border border-zinc-800 rounded-md text-zinc-100 focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[11px] text-zinc-400 block mb-1">Höhe</span>
+                  <input
+                    type="number"
+                    min={240}
+                    max={4320}
+                    step={10}
+                    value={config.height}
+                    onChange={(e) => update('height', Math.max(240, Math.min(4320, Number(e.target.value) || 1080)))}
+                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-zinc-950 border border-zinc-800 rounded-md text-zinc-100 focus:outline-none focus:border-sky-500"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800/80 space-y-3">
+              <h3 className="text-xs font-semibold text-zinc-200">Fenster & Verhalten (C++)</h3>
+
+              <label className="block">
+                <span className="text-[11px] text-zinc-400 block mb-1">Fenstertitel</span>
+                <input
+                  type="text"
+                  value={config.windowTitle}
+                  onChange={(e) => update('windowTitle', e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-zinc-950 border border-zinc-800 rounded-md text-zinc-100 focus:outline-none focus:border-sky-500"
+                />
+              </label>
+
+              <div>
+                <span className="text-[11px] text-zinc-400 block mb-1.5">Skalierung bei Größenänderung</span>
+                <div className="grid grid-cols-2 gap-1 bg-zinc-950 p-1 rounded-md border border-zinc-800">
+                  <button
+                    onClick={() => update('scaleMode', 'fit')}
+                    className={`py-1.5 text-xs font-medium rounded transition-colors ${
+                      config.scaleMode === 'fit' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Einpassen
+                  </button>
+                  <button
+                    onClick={() => update('scaleMode', 'stretch')}
+                    className={`py-1.5 text-xs font-medium rounded transition-colors ${
+                      config.scaleMode === 'stretch' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Flächenfüllend
+                  </button>
+                </div>
+              </div>
+
+              <label className="block">
+                <div className="flex justify-between text-[11px] mb-1">
+                  <span className="text-zinc-400">Aktualisierungsrate</span>
+                  <span className="font-mono text-zinc-200 tabular-nums">{config.refreshMs} ms</span>
+                </div>
+                <input
+                  type="range"
+                  min={250}
+                  max={3000}
+                  step={250}
+                  value={config.refreshMs}
+                  onChange={(e) => update('refreshMs', Number(e.target.value))}
+                  className="w-full"
+                />
+              </label>
+
+              <div className="space-y-2 pt-1">
+                <ToggleRow label="Rahmenloses Fenster" checked={config.borderless} onChange={(v) => update('borderless', v)} />
+                <ToggleRow label="Immer im Vordergrund (F12)" checked={config.alwaysOnTop} onChange={(v) => update('alwaysOnTop', v)} />
+                <ToggleRow label="Im Vollbild starten (F11)" checked={config.fullscreenOnStart} onChange={(v) => update('fullscreenOnStart', v)} />
+                <ToggleRow label="Live-Uhrzeit verwenden" checked={config.useLiveClock} onChange={(v) => update('useLiveClock', v)} />
+                <ToggleRow label="Sekunden anzeigen" checked={config.showSeconds} onChange={(v) => update('showSeconds', v)} />
+              </div>
+            </div>
+          </>
+        )}
+
+        {activeTab === 'sensors' && (
+          <>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-200">Anzeige auswählen</h3>
+              </div>
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                Wähle einzeln, welche Bereiche und Sensoren du sehen willst. Ausgeblendete Karten geben den übrigen automatisch mehr Platz.
+              </p>
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAllSensors(true)}
+                  className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition-colors"
+                >
+                  Alles anzeigen
+                </button>
+                <button
+                  type="button"
+                  onClick={setGamingPreset}
+                  className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 transition-colors"
+                >
+                  Nur FPS / CPU / GPU
+                </button>
+              </div>
+            </div>
+
+            <SensorGroup
+              title="Mainboard & Uhrzeit"
+              enabled={config.showClockCard}
+              onToggle={(v) => update('showClockCard', v)}
+            >
+              <ToggleRow label="Datum anzeigen" checked={config.showClockDate} onChange={(v) => update('showClockDate', v)} />
+              <ToggleRow label="Lautstärke (Volume)" checked={config.showVolume} onChange={(v) => update('showVolume', v)} />
+              <ToggleRow label="Mainboard-Name" checked={config.showMotherboard} onChange={(v) => update('showMotherboard', v)} />
+              <ToggleRow label="Mainboard-Temperatur" checked={config.showBoardTemp} onChange={(v) => update('showBoardTemp', v)} />
+            </SensorGroup>
+
+            <SensorGroup
+              title="FPS & Display"
+              enabled={config.showFpsCard}
+              onToggle={(v) => update('showFpsCard', v)}
+            >
+              <ToggleRow label="FPS-Oszilloskop" checked={config.showFpsGraph} onChange={(v) => update('showFpsGraph', v)} />
+              <ToggleRow label="Monitor Hz" checked={config.showMonitorHz} onChange={(v) => update('showMonitorHz', v)} />
+              <ToggleRow label="VRAM (MB oben)" checked={config.showVramTop} onChange={(v) => update('showVramTop', v)} />
+            </SensorGroup>
+
+            <SensorGroup
+              title="Prozessor (CPU)"
+              enabled={config.showCpuCard}
+              onToggle={(v) => update('showCpuCard', v)}
+            >
+              <ToggleRow label="Leistung (Watt)" checked={config.showCpuPower} onChange={(v) => update('showCpuPower', v)} />
+              <ToggleRow label="Temperatur (°C)" checked={config.showCpuTemp} onChange={(v) => update('showCpuTemp', v)} />
+              <ToggleRow label="Takt (MHz)" checked={config.showCpuClock} onChange={(v) => update('showCpuClock', v)} />
+              <ToggleRow label="Lüfter (RPM)" checked={config.showCpuFan} onChange={(v) => update('showCpuFan', v)} />
+              <ToggleRow label="Max-Wert (Peak)" checked={config.showPeakValues} onChange={(v) => update('showPeakValues', v)} />
+            </SensorGroup>
+
+            <SensorGroup
+              title="Grafikkarte (GPU)"
+              enabled={config.showGpuCard}
+              onToggle={(v) => update('showGpuCard', v)}
+            >
+              <ToggleRow label="Leistung (Watt)" checked={config.showGpuPower} onChange={(v) => update('showGpuPower', v)} />
+              <ToggleRow label="Temperatur (°C)" checked={config.showGpuTemp} onChange={(v) => update('showGpuTemp', v)} />
+              <ToggleRow label="Takt (MHz)" checked={config.showGpuClock} onChange={(v) => update('showGpuClock', v)} />
+              <ToggleRow label="Lüfter (RPM)" checked={config.showGpuFan} onChange={(v) => update('showGpuFan', v)} />
+              <ToggleRow label="VRAM-Balken" checked={config.showVramBar} onChange={(v) => update('showVramBar', v)} />
+              <ToggleRow label="Hotspot-Temperatur" checked={config.showPeakValues} onChange={(v) => update('showPeakValues', v)} />
+            </SensorGroup>
+
+            <SensorGroup
+              title="Arbeitsspeicher (RAM)"
+              enabled={config.showRamCard}
+              onToggle={(v) => update('showRamCard', v)}
+            >
+              <ToggleRow label="RAM-Typ (z.B. DDR5)" checked={config.showRamSpec} onChange={(v) => update('showRamSpec', v)} />
+              <ToggleRow label="Used / Free MB" checked={config.showRamUsedFree} onChange={(v) => update('showRamUsedFree', v)} />
+            </SensorGroup>
+
+            <SensorGroup
+              title="Netzwerk"
+              enabled={config.showNetworkCard}
+              onToggle={(v) => update('showNetworkCard', v)}
+            >
+              <ToggleRow label="IP-Adresse" checked={config.showNetIp} onChange={(v) => update('showNetIp', v)} />
+              <ToggleRow label="Download" checked={config.showNetDown} onChange={(v) => update('showNetDown', v)} />
+              <ToggleRow label="Upload" checked={config.showNetUp} onChange={(v) => update('showNetUp', v)} />
+              <ToggleRow label="Verlauf (Sparkline)" checked={config.showNetSparkline} onChange={(v) => update('showNetSparkline', v)} />
+            </SensorGroup>
+
+            <SensorGroup
+              title={`Festplatten (${config.drives.filter((d) => d.enabled !== false).length}/${config.drives.length})`}
+              enabled={config.showStorageCard}
+              onToggle={(v) => update('showStorageCard', v)}
+            >
+              <ToggleRow label="Namen (HHD/SSD/NVME)" checked={config.showDriveNames} onChange={(v) => update('showDriveNames', v)} />
+              <div className="pt-1 space-y-1 border-t border-zinc-800/70">
+                {config.drives.map((drive, idx) => (
+                  <ToggleRow
+                    key={`${drive.label}-${idx}`}
+                    label={`${drive.label} ${drive.totalLabel ? `(${drive.totalLabel})` : ''}`}
+                    checked={drive.enabled !== false}
+                    onChange={(v) => updateDrive(idx, 'enabled', v)}
+                  />
+                ))}
+              </div>
+              <p className="text-[10px] text-zinc-500 leading-relaxed pt-1">
+                In der Windows C++-App werden alle angeschlossenen Festplatten automatisch erkannt und lassen sich dort direkt per Zahnrad einzeln an-/abhaken.
+              </p>
+            </SensorGroup>
+          </>
+        )}
+
+        {activeTab === 'hardware' && (
+          <>
+            <div className="p-3 bg-sky-500/10 border border-sky-500/30 rounded-md space-y-1.5">
+              <ToggleRow
+                label="Alles automatisch erkennen (C++)"
+                checked={config.autoDetectHardware}
+                onChange={(v) => update('autoDetectHardware', v)}
+              />
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                Erkennt GPU (DXGI, PDH, NVML, LHM), CPU, Mainboard, RAM-Takt, Hz, IP und alle Laufwerke automatisch auf deinem Windows-PC.
+              </p>
+            </div>
+
+            <div className="space-y-2.5 pt-1">
+              <h3 className="text-xs font-semibold text-zinc-200">Prozessor (CPU)</h3>
+              <FieldInput label="CPU-Name" value={config.cpuName} onChange={(v) => update('cpuName', v)} />
+              <div className="grid grid-cols-2 gap-2">
+                <NumberField label="Max Takt (MHz)" value={config.cpuMaxClockMhz} onChange={(v) => update('cpuMaxClockMhz', v)} />
+                <NumberField label="Max Lüfter (RPM)" value={config.cpuMaxFanRpm} onChange={(v) => update('cpuMaxFanRpm', v)} />
+              </div>
+            </div>
+
+            <div className="space-y-2.5 pt-3 border-t border-zinc-800/80">
+              <h3 className="text-xs font-semibold text-zinc-200">Grafikkarte (GPU)</h3>
+              <FieldInput label="GPU-Name" value={config.gpuName} onChange={(v) => update('gpuName', v)} />
+              <div className="grid grid-cols-2 gap-2">
+                <NumberField label="Max Takt (MHz)" value={config.gpuMaxClockMhz} onChange={(v) => update('gpuMaxClockMhz', v)} />
+                <NumberField label="Max Lüfter (RPM)" value={config.gpuMaxFanRpm} onChange={(v) => update('gpuMaxFanRpm', v)} />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <NumberField label="VRAM (MB)" value={config.gpuVramTotalMb} onChange={(v) => update('gpuVramTotalMb', v)} />
+                <NumberField label="Monitor Hz" value={config.monitorRefreshHz} onChange={(v) => update('monitorRefreshHz', v)} />
+              </div>
+            </div>
+
+            <div className="space-y-2.5 pt-3 border-t border-zinc-800/80">
+              <h3 className="text-xs font-semibold text-zinc-200">System & Netzwerk</h3>
+              <FieldInput label="Mainboard" value={config.motherboardName} onChange={(v) => update('motherboardName', v)} />
+              <div className="grid grid-cols-2 gap-2">
+                <FieldInput label="RAM-Typ" value={config.ramSpec} onChange={(v) => update('ramSpec', v)} />
+                <FieldInput label="IP-Adresse" value={config.networkIp} onChange={(v) => update('networkIp', v)} />
+              </div>
+              <ToggleRow label="IP-Adresse maskieren (Stream/Foto)" checked={config.hideIp} onChange={(v) => update('hideIp', v)} />
+            </div>
+
+            <div className="space-y-2.5 pt-3 border-t border-zinc-800/80">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-zinc-200">Speicher-Laufwerke ({config.drives.length})</h3>
+                {config.drives.length < 12 && (
+                  <button
+                    onClick={addDrive}
+                    className="flex items-center gap-1 text-[11px] font-medium text-sky-400 hover:text-sky-300"
+                  >
+                    <Plus size={13} /> Hinzufügen
+                  </button>
+                )}
+              </div>
+              {config.drives.map((drive, idx) => (
+                <div key={idx} className="p-2.5 bg-zinc-950 border border-zinc-800 rounded-md space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <input
+                      type="checkbox"
+                      checked={drive.enabled !== false}
+                      onChange={(e) => updateDrive(idx, 'enabled', e.target.checked)}
+                      title="Laufwerk anzeigen"
+                      className="accent-sky-400 shrink-0"
+                    />
+                    <input
+                      type="text"
+                      value={drive.label}
+                      onChange={(e) => updateDrive(idx, 'label', e.target.value)}
+                      className="w-16 px-2 py-1 text-xs font-mono bg-zinc-900 border border-zinc-800 rounded text-zinc-100"
+                    />
+                    <input
+                      type="text"
+                      value={drive.totalLabel}
+                      onChange={(e) => updateDrive(idx, 'totalLabel', e.target.value)}
+                      className="flex-1 px-2 py-1 text-xs bg-zinc-900 border border-zinc-800 rounded text-zinc-100"
+                    />
+                    {config.drives.length > 1 && (
+                      <button
+                        onClick={() => removeDrive(idx)}
+                        className="p-1 text-zinc-500 hover:text-red-400"
+                        aria-label="Laufwerk entfernen"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="text-[11px] text-zinc-400">
+                      Belegt %: <span className="font-mono text-zinc-200">{drive.usedPercent}%</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={drive.usedPercent}
+                        onChange={(e) => updateDrive(idx, 'usedPercent', Number(e.target.value))}
+                        className="w-full mt-1"
+                      />
+                    </label>
+                    <label className="text-[11px] text-zinc-400">
+                      Frei (GB)
+                      <input
+                        type="number"
+                        value={drive.freeGb}
+                        onChange={(e) => updateDrive(idx, 'freeGb', Number(e.target.value) || 0)}
+                        className="w-full mt-1 px-2 py-0.5 text-xs font-mono bg-zinc-900 border border-zinc-800 rounded text-zinc-100"
+                      />
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {activeTab === 'design' && (
+          <>
+            <div>
+              <h3 className="text-xs font-semibold text-zinc-200 mb-2">Layout-Modus</h3>
+              <div className="grid grid-cols-2 gap-1 bg-zinc-950 p-1 rounded-md border border-zinc-800">
+                <button
+                  onClick={() => update('layoutMode', 'classic')}
+                  className={`py-1.5 text-xs font-medium rounded transition-colors ${
+                    config.layoutMode === 'classic' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Klassisch
+                </button>
+                <button
+                  onClick={() => update('layoutMode', 'enhanced')}
+                  className={`py-1.5 text-xs font-medium rounded transition-colors ${
+                    config.layoutMode === 'enhanced' ? 'bg-sky-500/20 text-sky-300' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Erweitert
+                </button>
+              </div>
+              <p className="text-[11px] text-zinc-500 mt-1.5 leading-relaxed">
+                Erweitert ergänzt VRAM-Balken, GPU-Hotspot, Max-Temperaturen, Ping und Netzwerk-Verlauf.
+              </p>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800/80">
+              <h3 className="text-xs font-semibold text-zinc-200 mb-2">Farbthema</h3>
+              <div className="grid grid-cols-2 gap-1.5">
+                {COLOR_THEMES.map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => update('theme', t)}
+                    className={`flex items-center gap-2 px-2.5 py-2 rounded-md border text-left transition-colors ${
+                      config.theme.id === t.id
+                        ? 'border-sky-400/70 bg-sky-500/10 text-zinc-100'
+                        : 'border-zinc-800 bg-zinc-900/50 text-zinc-300 hover:border-zinc-700'
+                    }`}
+                  >
+                    <span className="flex shrink-0 gap-0.5">
+                      <span className="w-2.5 h-4 rounded-sm" style={{ backgroundColor: t.background, border: `1px solid ${t.cardBorder}` }} />
+                      <span className="w-2.5 h-4 rounded-sm" style={{ backgroundColor: t.gaugeAccent }} />
+                      <span className="w-2.5 h-4 rounded-sm" style={{ backgroundColor: t.barGood }} />
+                    </span>
+                    <span className="text-[11px] font-medium truncate">{t.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800/80">
+              <h3 className="text-xs font-semibold text-zinc-200 mb-2">Balken-Stil</h3>
+              <div className="grid grid-cols-3 gap-1 bg-zinc-950 p-1 rounded-md border border-zinc-800">
+                {(
+                  [
+                    { id: 'glossy', label: 'Glossy' },
+                    { id: 'flat', label: 'Flach' },
+                    { id: 'segmented', label: 'Segmente' },
+                  ] as { id: BarStyle; label: string }[]
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => update('barStyle', s.id)}
+                    className={`py-1.5 text-xs font-medium rounded transition-colors ${
+                      config.barStyle === s.id ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+              <h3 className="text-xs font-semibold text-zinc-200">Einzelfarben</h3>
+              <div className="grid grid-cols-2 gap-2">
+                <ColorPicker label="Hintergrund" value={config.theme.background} onChange={(v) => updateTheme('background', v)} />
+                <ColorPicker label="Rahmen" value={config.theme.cardBorder} onChange={(v) => updateTheme('cardBorder', v)} />
+                <ColorPicker label="Gauge-Akzent" value={config.theme.gaugeAccent} onChange={(v) => updateTheme('gaugeAccent', v)} />
+                <ColorPicker label="FPS-Zahl" value={config.theme.fpsColor} onChange={(v) => updateTheme('fpsColor', v)} />
+                <ColorPicker label="Wert Gut" value={config.theme.barGood} onChange={(v) => updateTheme('barGood', v)} />
+                <ColorPicker label="Wert Warnung" value={config.theme.barWarn} onChange={(v) => updateTheme('barWarn', v)} />
+                <ColorPicker label="Wert Kritisch" value={config.theme.barCrit} onChange={(v) => updateTheme('barCrit', v)} />
+                <ColorPicker label="Upload-Farbe" value={config.theme.netUp} onChange={(v) => updateTheme('netUp', v)} />
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800/80 space-y-3">
+              <SliderRow label="Eckenradius" value={config.cardRadius} min={0} max={28} unit="px" onChange={(v) => update('cardRadius', v)} />
+              <SliderRow label="Rahmenstärke" value={config.borderWidth} min={1} max={5} unit="px" onChange={(v) => update('borderWidth', v)} />
+              <SliderRow label="Schriftgröße" value={Math.round(config.fontScale * 100)} min={80} max={115} unit="%" onChange={(v) => update('fontScale', v / 100)} />
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800/80 space-y-2">
+              <ToggleRow label="Hardware-Icons" checked={config.showIcons} onChange={(v) => update('showIcons', v)} />
+              <ToggleRow label="FPS-Oszilloskop" checked={config.showFpsGraph} onChange={(v) => update('showFpsGraph', v)} />
+              <ToggleRow label="Netzwerk-Sparkline" checked={config.showNetSparkline} onChange={(v) => update('showNetSparkline', v)} />
+              <ToggleRow label="Max-Werte / Hotspot" checked={config.showPeakValues} onChange={(v) => update('showPeakValues', v)} />
+              <ToggleRow label="VRAM-Balken" checked={config.showVramBar} onChange={(v) => update('showVramBar', v)} />
+            </div>
+          </>
+        )}
+
+        {activeTab === 'thresholds' && (
+          <>
+            <div className="space-y-3">
+              <h3 className="text-xs font-semibold text-zinc-200">Temperatur-Grenzwerte</h3>
+              <SliderRow label="Warnung (Gelb)" value={config.tempWarnC} min={45} max={85} unit="°C" onChange={(v) => update('tempWarnC', v)} />
+              <SliderRow label="Kritisch (Rot)" value={config.tempCritC} min={60} max={100} unit="°C" onChange={(v) => update('tempCritC', v)} />
+            </div>
+
+            <div className="space-y-3 pt-3 border-t border-zinc-800/80">
+              <h3 className="text-xs font-semibold text-zinc-200">Auslastung (RAM / Load)</h3>
+              <SliderRow label="Warnung (Gelb)" value={config.loadWarnPct} min={40} max={90} unit="%" onChange={(v) => update('loadWarnPct', v)} />
+              <SliderRow label="Kritisch (Rot)" value={config.loadCritPct} min={60} max={98} unit="%" onChange={(v) => update('loadCritPct', v)} />
+            </div>
+
+            <div className="space-y-3 pt-3 border-t border-zinc-800/80">
+              <h3 className="text-xs font-semibold text-zinc-200">Lüfter-Drehzahl (RPM)</h3>
+              <SliderRow label="Warnung (Gelb)" value={config.fanWarnRpm} min={800} max={2500} step={100} unit=" RPM" onChange={(v) => update('fanWarnRpm', v)} />
+              <SliderRow label="Kritisch (Rot)" value={config.fanCritRpm} min={1200} max={3200} step={100} unit=" RPM" onChange={(v) => update('fanCritRpm', v)} />
+            </div>
+
+            <div className="pt-4 border-t border-zinc-800/80 space-y-2">
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                Alle Grenzwerte werden direkt in <span className="font-mono text-zinc-200">config.ini</span> und in den C++-Quellcode übernommen.
+              </p>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Footer actions */}
+      <div className="px-4 py-3 border-t border-zinc-800/90 bg-[#0b0d12] flex items-center gap-2">
+        <button
+          onClick={downloadIni}
+          className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-md transition-colors whitespace-nowrap"
+        >
+          <Download size={13} />
+          config.ini
+        </button>
+        <button
+          onClick={onReset}
+          className="flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-400 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-md transition-colors whitespace-nowrap"
+          title="Auf Standardwerte zurücksetzen"
+        >
+          <RotateCcw size={13} />
+          Reset
+        </button>
+      </div>
+    </aside>
+  );
+}
+
+function SensorGroup({
+  title,
+  enabled,
+  onToggle,
+  children,
+}: {
+  title: string;
+  enabled: boolean;
+  onToggle: (value: boolean) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="p-2.5 bg-zinc-950/90 border border-zinc-800/90 rounded-md space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className={`text-xs font-semibold ${enabled ? 'text-zinc-100' : 'text-zinc-500'}`}>
+          {title}
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          onClick={() => onToggle(!enabled)}
+          className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+            enabled ? 'bg-sky-500' : 'bg-zinc-700'
+          }`}
+        >
+          <span
+            className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+              enabled ? 'translate-x-4' : 'translate-x-0'
+            }`}
+          />
+        </button>
+      </div>
+      {enabled && <div className="pl-2 border-l border-zinc-800 space-y-1.5">{children}</div>}
+    </div>
+  );
+}
+
+function ToggleRow({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer select-none">
+      <span className="text-xs text-zinc-300">{label}</span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+        className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+          checked ? 'bg-sky-500' : 'bg-zinc-700'
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+            checked ? 'translate-x-4' : 'translate-x-0'
+          }`}
+        />
+      </button>
+    </label>
+  );
+}
+
+function FieldInput({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="block">
+      <span className="text-[11px] text-zinc-400 block mb-1">{label}</span>
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full px-2.5 py-1.5 text-xs bg-zinc-950 border border-zinc-800 rounded-md text-zinc-100 focus:outline-none focus:border-sky-500"
+      />
+    </label>
+  );
+}
+
+function NumberField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label className="block">
+      <span className="text-[11px] text-zinc-400 block mb-1">{label}</span>
+      <input
+        type="number"
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value) || 0)}
+        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-zinc-950 border border-zinc-800 rounded-md text-zinc-100 focus:outline-none focus:border-sky-500"
+      />
+    </label>
+  );
+}
+
+function ColorPicker({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 px-2 py-1.5 bg-zinc-950 border border-zinc-800 rounded-md cursor-pointer hover:border-zinc-700">
+      <input
+        type="color"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-5 h-5 rounded border-0 bg-transparent cursor-pointer p-0 shrink-0"
+      />
+      <div className="min-w-0">
+        <div className="text-[11px] text-zinc-300 leading-tight truncate">{label}</div>
+        <div className="text-[10px] font-mono text-zinc-500 uppercase">{value}</div>
+      </div>
+    </label>
+  );
+}
+
+function SliderRow({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  unit,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  unit: string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label className="block">
+      <div className="flex justify-between text-[11px] mb-1">
+        <span className="text-zinc-400">{label}</span>
+        <span className="font-mono text-zinc-200 tabular-nums">
+          {value}
+          {unit}
+        </span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full"
+      />
+    </label>
+  );
+}

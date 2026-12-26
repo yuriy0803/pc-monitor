@@ -1,0 +1,324 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import JSZip from 'jszip';
+import { FolderArchive, Maximize2, PanelRightClose, PanelRightOpen } from 'lucide-react';
+import { CodeExplorer } from './components/CodeExplorer';
+import { ControlSidebar, type SidebarTabId } from './components/ControlSidebar';
+import { GuideView } from './components/GuideView';
+import { SensorPanel } from './components/SensorPanel';
+import { DEFAULT_CONFIG, PROFILE_BASELINES, SCREENSHOT_TELEMETRY } from './data/defaults';
+import { generateCppProject } from './generators/cppProject';
+import type { ActiveView, MonitorConfig, SimProfile, TelemetryData } from './types/monitor';
+
+const STORAGE_KEY = 'pc-monitor-studio-config-v1';
+
+function loadSavedConfig(): MonitorConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return DEFAULT_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<MonitorConfig>;
+    return {
+      ...DEFAULT_CONFIG,
+      ...parsed,
+      theme: { ...DEFAULT_CONFIG.theme, ...(parsed.theme ?? {}) },
+      drives: Array.isArray(parsed.drives) && parsed.drives.length > 0 ? parsed.drives : DEFAULT_CONFIG.drives,
+    };
+  } catch {
+    return DEFAULT_CONFIG;
+  }
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+export default function App() {
+  const [config, setConfig] = useState<MonitorConfig>(() => loadSavedConfig());
+  const [activeView, setActiveView] = useState<ActiveView>('preview');
+  const [simProfile, setSimProfile] = useState<SimProfile>('screenshot');
+  const [telemetry, setTelemetry] = useState<TelemetryData>(SCREENSHOT_TELEMETRY);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showSidebar, setShowSidebar] = useState(true);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTabId>('resolution');
+  const [isExporting, setIsExporting] = useState(false);
+
+  // Persist user customizations locally
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [config]);
+
+  // Sync static profiles or animate dynamic live mode
+  useEffect(() => {
+    if (simProfile === 'screenshot') {
+      setTelemetry({
+        ...SCREENSHOT_TELEMETRY,
+        driveUsage: config.drives.map((d) => d.usedPercent),
+      });
+      return;
+    }
+
+    if (simProfile !== 'live') {
+      const base = PROFILE_BASELINES[simProfile];
+      setTelemetry({
+        ...base,
+        driveUsage: config.drives.map((d) => d.usedPercent),
+      });
+      return;
+    }
+
+    let phase = 0;
+    const interval = window.setInterval(() => {
+      phase += 0.35;
+      setTelemetry((prev) => {
+        const cpuLoad = clamp(32 + Math.sin(phase * 0.7) * 26 + (Math.random() - 0.5) * 8, 4, 98);
+        const gpuLoad = clamp(54 + Math.cos(phase * 0.5) * 34 + (Math.random() - 0.5) * 10, 8, 100);
+        const cpuTempC = clamp(42 + cpuLoad * 0.43 + (Math.random() - 0.5) * 2, 36, 92);
+        const gpuTempC = clamp(45 + gpuLoad * 0.34 + (Math.random() - 0.5) * 2, 39, 88);
+        const fps = gpuLoad > 35 ? clamp(60 + gpuLoad * 0.88 + (Math.random() - 0.5) * 12, 30, config.monitorRefreshHz) : 0;
+        const ramLoad = clamp(38 + Math.sin(phase * 0.25) * 14 + (Math.random() - 0.5) * 2, 24, 92);
+        const ramUsedMb = Math.round((config.ramTotalMb * ramLoad) / 100);
+        const down = clamp(120 + Math.abs(Math.sin(phase * 0.9)) * 2800 + Math.random() * 420, 0.2, 65000);
+        const up = clamp(18 + Math.abs(Math.cos(phase * 0.8)) * 420 + Math.random() * 65, 0.1, 15000);
+
+        const nextFpsHistory = [...prev.fpsHistory.slice(1), fps];
+        const nonZeroFps = nextFpsHistory.filter((v) => v > 0);
+        const fpsHigh = nonZeroFps.length ? Math.max(...nonZeroFps) : 0;
+        const fpsAvg = nonZeroFps.length
+          ? nonZeroFps.reduce((sum, v) => sum + v, 0) / nonZeroFps.length
+          : 0;
+
+        return {
+          ...prev,
+          cpuLoad,
+          cpuPowerW: 26 + (cpuLoad / 100) * (config.cpuTdpW - 26),
+          cpuTempC,
+          cpuPeakTempC: Math.max(prev.cpuPeakTempC, cpuTempC),
+          cpuClockMhz: 3800 + (cpuLoad / 100) * (config.cpuMaxClockMhz - 3800),
+          cpuFanRpm: 1050 + (cpuLoad / 100) * (config.cpuMaxFanRpm - 1050),
+
+          gpuLoad,
+          gpuPowerW: 32 + (gpuLoad / 100) * (config.gpuTdpW - 32),
+          gpuTempC,
+          gpuHotspotC: gpuTempC + 8 + Math.random() * 6,
+          gpuPeakTempC: Math.max(prev.gpuPeakTempC, gpuTempC),
+          gpuClockMhz: 680 + (gpuLoad / 100) * (config.gpuMaxClockMhz - 680),
+          gpuFanRpm: gpuTempC > 52 ? ((gpuTempC - 48) / 40) * config.gpuMaxFanRpm : 0,
+          gpuVramUsedMb: clamp(2200 + (gpuLoad / 100) * (config.gpuVramTotalMb * 0.68), 1100, config.gpuVramTotalMb),
+
+          ramLoad,
+          ramUsedMb,
+          ramFreeMb: Math.max(0, config.ramTotalMb - ramUsedMb),
+
+          fps,
+          fpsLow1: fps > 0 ? Math.max(15, fps - 16 - Math.random() * 8) : 0,
+          fpsAvg,
+          fpsHigh,
+          fpsHistory: nextFpsHistory,
+
+          boardTempC: clamp(30 + cpuLoad * 0.14, 28, 52),
+          netDownKbs: down,
+          netUpKbs: up,
+          netPingMs: clamp(12 + Math.random() * 14, 8, 60),
+          netHistoryDown: [...prev.netHistoryDown.slice(1), down],
+          netHistoryUp: [...prev.netHistoryUp.slice(1), up],
+          driveUsage: config.drives.map((d) => d.usedPercent),
+        };
+      });
+    }, Math.max(350, config.refreshMs));
+
+    return () => window.clearInterval(interval);
+  }, [simProfile, config.refreshMs, config.ramTotalMb, config.cpuTdpW, config.cpuMaxClockMhz, config.cpuMaxFanRpm, config.gpuTdpW, config.gpuMaxClockMhz, config.gpuMaxFanRpm, config.gpuVramTotalMb, config.monitorRefreshHz, config.drives]);
+
+  // Keep drive percentages synced immediately when editing drives
+  useEffect(() => {
+    setTelemetry((prev) => ({
+      ...prev,
+      driveUsage: config.drives.map((d) => d.usedPercent),
+    }));
+  }, [config.drives]);
+
+  // Close fullscreen with Escape
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreen) {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFullscreen]);
+
+  const generatedFiles = useMemo(() => generateCppProject(config), [config]);
+
+  const handleDownloadZip = useCallback(async () => {
+    setIsExporting(true);
+    try {
+      const zip = new JSZip();
+      for (const file of generatedFiles) {
+        zip.file(file.path, file.content);
+      }
+      const blob = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `PCMonitorStudio_Cpp_${config.width}x${config.height}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      window.setTimeout(() => setIsExporting(false), 300);
+    }
+  }, [generatedFiles, config.width, config.height]);
+
+  const handleReset = useCallback(() => {
+    setConfig(DEFAULT_CONFIG);
+    setSimProfile('screenshot');
+    localStorage.removeItem(STORAGE_KEY);
+  }, []);
+
+  return (
+    <div className="min-h-screen lg:h-screen flex flex-col bg-[#08090c] text-zinc-100 lg:overflow-hidden">
+      {/* Top Bar Contract: exactly 3 zones separated by gap-8 */}
+      <header className="h-14 shrink-0 px-6 flex items-center justify-between gap-8 border-b border-zinc-800/90 bg-[#0b0d12]">
+        <a
+          href="#top"
+          onClick={(e) => {
+            e.preventDefault();
+            setActiveView('preview');
+          }}
+          className="text-base font-semibold tracking-tight text-zinc-100 whitespace-nowrap shrink-0"
+          style={{ fontFamily: '"Outfit", system-ui, sans-serif' }}
+        >
+          PC Monitor Studio
+        </a>
+
+        <nav className="flex items-center gap-6 text-sm font-medium text-zinc-400">
+          {(
+            [
+              { id: 'preview', label: 'Vorschau' },
+              { id: 'code', label: 'C++-Code' },
+              { id: 'guide', label: 'Anleitung' },
+            ] as { id: ActiveView; label: string }[]
+          ).map((item) => {
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveView(item.id)}
+                className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'border-sky-400 text-zinc-100'
+                    : 'border-transparent hover:text-zinc-200'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <button
+          onClick={handleDownloadZip}
+          disabled={isExporting}
+          className="flex items-center gap-2 px-4 py-1.5 text-xs font-semibold text-zinc-950 bg-sky-400 hover:bg-sky-300 disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0"
+        >
+          <FolderArchive size={14} />
+          {isExporting ? 'Export...' : 'ZIP herunterladen'}
+        </button>
+      </header>
+
+      {/* Main Content Area */}
+      {activeView === 'preview' && (
+        <main className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+          {/* Sensor Panel Stage */}
+          <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#07080b]">
+            {/* Compact Workspace Toolbar */}
+            <div className="h-11 px-4 flex items-center justify-between gap-4 border-b border-zinc-800/70 bg-[#090b0f] shrink-0">
+              <div className="flex items-center gap-2 text-xs text-zinc-400 min-w-0">
+                <span className="font-mono text-zinc-200 tabular-nums whitespace-nowrap">
+                  {config.width} × {config.height} px
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="truncate">
+                  {config.layoutMode === 'enhanced' ? 'Erweitert' : 'Klassisch'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="truncate hidden sm:inline">{config.theme.name}</span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => setIsFullscreen(true)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded transition-colors whitespace-nowrap"
+                >
+                  <Maximize2 size={13} />
+                  Vollbild
+                </button>
+                <button
+                  onClick={() => setShowSidebar((v) => !v)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded transition-colors whitespace-nowrap"
+                  aria-label="Anpassungsleiste umschalten"
+                >
+                  {showSidebar ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}
+                  <span className="hidden sm:inline">{showSidebar ? 'Leiste aus' : 'Anpassen'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Panel Viewport */}
+            <div className="flex-1 min-h-[340px] lg:min-h-0 p-4 sm:p-6 flex items-center justify-center overflow-hidden">
+              <SensorPanel
+                config={config}
+                telemetry={telemetry}
+                isFullscreen={isFullscreen}
+                onExitFullscreen={() => setIsFullscreen(false)}
+                onOpenSettings={() => {
+                  if (isFullscreen) setIsFullscreen(false);
+                  setSidebarTab('sensors');
+                  setShowSidebar(true);
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Customization Sidebar */}
+          {showSidebar && (
+            <div className="w-full lg:w-[340px] xl:w-[360px] shrink-0 h-[560px] lg:h-full overflow-hidden">
+              <ControlSidebar
+                config={config}
+                onChange={setConfig}
+                onReset={handleReset}
+                simProfile={simProfile}
+                onSimProfileChange={setSimProfile}
+                activeTab={sidebarTab}
+                onTabChange={setSidebarTab}
+              />
+            </div>
+          )}
+        </main>
+      )}
+
+      {activeView === 'code' && (
+        <main className="flex-1 min-h-0 p-4 sm:p-6 overflow-hidden">
+          <CodeExplorer
+            files={generatedFiles}
+            onDownloadZip={handleDownloadZip}
+            isExporting={isExporting}
+          />
+        </main>
+      )}
+
+      {activeView === 'guide' && (
+        <main className="flex-1 overflow-y-auto bg-[#07080b]">
+          <GuideView
+            config={config}
+            onDownloadZip={handleDownloadZip}
+            isExporting={isExporting}
+          />
+        </main>
+      )}
+    </div>
+  );
+}

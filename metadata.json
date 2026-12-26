@@ -1,0 +1,6 @@
+{
+  "name": "PC Monitor Studio C++",
+  "description": "Anpassbarer 1920x1080 PC-Hardware-Monitor mit Live-Vorschau und direktem C++17 Windows-Projekt-Generator (Direct2D, Win32, config.ini).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
