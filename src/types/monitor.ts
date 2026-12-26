@@ -1,6 +1,7 @@
 export type BarStyle = 'glossy' | 'flat' | 'segmented';
 export type ScaleMode = 'fit' | 'stretch';
 export type LayoutMode = 'classic' | 'enhanced';
+export type DesignStyle = 'apex' | 'minimal' | 'industrial' | 'glass' | 'classic';
 export type SimProfile = 'screenshot' | 'idle' | 'gaming' | 'stress' | 'live';
 export type ActiveView = 'preview' | 'code' | 'guide';
 
@@ -37,6 +38,7 @@ export interface MonitorConfig {
   height: number;
   scaleMode: ScaleMode;
   layoutMode: LayoutMode;
+  designStyle?: DesignStyle;
   refreshMs: number;
   alwaysOnTop: boolean;
   borderless: boolean;

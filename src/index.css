@@ -13,7 +13,7 @@
 
 html,
 body {
-  background-color: #08090c;
+  background-color: #05070b;
   color: #f4f4f5;
   font-family: "DM Sans", system-ui, sans-serif;
 }
@@ -24,26 +24,26 @@ body {
 
 /* Custom subtle scrollbars for dark console */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0c0e13;
+  background: #080b10;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #272b36;
+  background: #1e2533;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3a4050;
+  background: #2f3a4f;
 }
 
 /* Minimal dark range slider */
 input[type="range"] {
-  accent-color: #00bfff;
+  accent-color: #22d3ee;
 }
 
 @media (prefers-reduced-motion: reduce) {

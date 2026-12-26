@@ -9,7 +9,7 @@ import { DEFAULT_CONFIG, PROFILE_BASELINES, SCREENSHOT_TELEMETRY } from './data/
 import { generateCppProject } from './generators/cppProject';
 import type { ActiveView, MonitorConfig, SimProfile, TelemetryData } from './types/monitor';
 
-const STORAGE_KEY = 'pc-monitor-studio-config-v1';
+const STORAGE_KEY = 'pc-monitor-studio-config-v2';
 
 function loadSavedConfig(): MonitorConfig {
   try {
@@ -34,11 +34,11 @@ function clamp(v: number, min: number, max: number): number {
 export default function App() {
   const [config, setConfig] = useState<MonitorConfig>(() => loadSavedConfig());
   const [activeView, setActiveView] = useState<ActiveView>('preview');
-  const [simProfile, setSimProfile] = useState<SimProfile>('screenshot');
-  const [telemetry, setTelemetry] = useState<TelemetryData>(SCREENSHOT_TELEMETRY);
+  const [simProfile, setSimProfile] = useState<SimProfile>('live');
+  const [telemetry, setTelemetry] = useState<TelemetryData>(PROFILE_BASELINES.gaming);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
-  const [sidebarTab, setSidebarTab] = useState<SidebarTabId>('resolution');
+  const [sidebarTab, setSidebarTab] = useState<SidebarTabId>('design');
   const [isExporting, setIsExporting] = useState(false);
 
   // Persist user customizations locally
@@ -185,27 +185,28 @@ export default function App() {
 
   const handleReset = useCallback(() => {
     setConfig(DEFAULT_CONFIG);
-    setSimProfile('screenshot');
+    setSimProfile('live');
+    setTelemetry(PROFILE_BASELINES.gaming);
     localStorage.removeItem(STORAGE_KEY);
   }, []);
 
   return (
-    <div className="min-h-screen lg:h-screen flex flex-col bg-[#08090c] text-zinc-100 lg:overflow-hidden">
+    <div className="min-h-screen lg:h-screen flex flex-col bg-[#05070b] text-zinc-100 lg:overflow-hidden">
       {/* Top Bar Contract: exactly 3 zones separated by gap-8 */}
-      <header className="h-14 shrink-0 px-6 flex items-center justify-between gap-8 border-b border-zinc-800/90 bg-[#0b0d12]">
+      <header className="h-14 shrink-0 px-6 flex items-center justify-between gap-8 border-b border-slate-800/70 bg-[#080b12]">
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             setActiveView('preview');
           }}
-          className="text-base font-semibold tracking-tight text-zinc-100 whitespace-nowrap shrink-0"
+          className="text-base font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
           style={{ fontFamily: '"Outfit", system-ui, sans-serif' }}
         >
           PC Monitor Studio
         </a>
 
-        <nav className="flex items-center gap-6 text-sm font-medium text-zinc-400">
+        <nav className="flex items-center gap-6 text-sm font-medium text-slate-400">
           {(
             [
               { id: 'preview', label: 'Vorschau' },
@@ -220,8 +221,8 @@ export default function App() {
                 onClick={() => setActiveView(item.id)}
                 className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'border-sky-400 text-zinc-100'
-                    : 'border-transparent hover:text-zinc-200'
+                    ? 'border-cyan-400 text-slate-100'
+                    : 'border-transparent hover:text-slate-200'
                 }`}
               >
                 {item.label}
@@ -233,7 +234,7 @@ export default function App() {
         <button
           onClick={handleDownloadZip}
           disabled={isExporting}
-          className="flex items-center gap-2 px-4 py-1.5 text-xs font-semibold text-zinc-950 bg-sky-400 hover:bg-sky-300 disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0"
+          className="flex items-center gap-2 px-4 py-1.5 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0"
         >
           <FolderArchive size={14} />
           {isExporting ? 'Export...' : 'ZIP herunterladen'}
@@ -244,32 +245,34 @@ export default function App() {
       {activeView === 'preview' && (
         <main className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
           {/* Sensor Panel Stage */}
-          <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#07080b]">
+          <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#04060a]">
             {/* Compact Workspace Toolbar */}
-            <div className="h-11 px-4 flex items-center justify-between gap-4 border-b border-zinc-800/70 bg-[#090b0f] shrink-0">
-              <div className="flex items-center gap-2 text-xs text-zinc-400 min-w-0">
-                <span className="font-mono text-zinc-200 tabular-nums whitespace-nowrap">
+            <div className="h-11 px-4 flex items-center justify-between gap-4 border-b border-slate-800/60 bg-[#070a10] shrink-0">
+              <div className="flex items-center gap-2 text-xs text-slate-400 min-w-0">
+                <span className="font-mono text-slate-200 tabular-nums whitespace-nowrap">
                   {config.width} × {config.height} px
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="truncate">
-                  {config.layoutMode === 'enhanced' ? 'Erweitert' : 'Klassisch'}
+                  {config.theme.name}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="truncate hidden sm:inline">{config.theme.name}</span>
+                <span className="truncate hidden sm:inline">
+                  {config.layoutMode === 'enhanced' ? 'Erweitert' : 'Klassisch'}
+                </span>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={() => setIsFullscreen(true)}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded transition-colors whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-slate-100 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded transition-colors whitespace-nowrap"
                 >
                   <Maximize2 size={13} />
                   Vollbild
                 </button>
                 <button
                   onClick={() => setShowSidebar((v) => !v)}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded transition-colors whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-slate-100 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded transition-colors whitespace-nowrap"
                   aria-label="Anpassungsleiste umschalten"
                 >
                   {showSidebar ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}
@@ -279,7 +282,7 @@ export default function App() {
             </div>
 
             {/* Panel Viewport */}
-            <div className="flex-1 min-h-[340px] lg:min-h-0 p-4 sm:p-6 flex items-center justify-center overflow-hidden">
+            <div className="flex-1 min-h-[340px] lg:min-h-0 p-4 sm:p-5 flex items-center justify-center overflow-hidden">
               <SensorPanel
                 config={config}
                 telemetry={telemetry}

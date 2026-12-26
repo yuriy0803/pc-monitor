@@ -1,4 +1,68 @@
-import type { ColorTheme, MonitorConfig, ResolutionPreset, TelemetryData } from '../types/monitor';
+import type { BarStyle, ColorTheme, DesignStyle, MonitorConfig, ResolutionPreset, TelemetryData } from '../types/monitor';
+
+export interface DesignStylePreset {
+  id: DesignStyle;
+  name: string;
+  subtitle: string;
+  themeId: string;
+  cardRadius: number;
+  borderWidth: number;
+  barStyle: BarStyle;
+  paddingScale: number;
+}
+
+export const DESIGN_STYLES: DesignStylePreset[] = [
+  {
+    id: 'apex',
+    name: 'Apex Flagship',
+    subtitle: 'Tacho-Skala · Glas · Leuchtverlauf',
+    themeId: 'apex-obsidian',
+    cardRadius: 18,
+    borderWidth: 1,
+    barStyle: 'flat',
+    paddingScale: 1,
+  },
+  {
+    id: 'minimal',
+    name: 'Studio Minimal',
+    subtitle: 'Ruhig · Feine Ringe · Präzise',
+    themeId: 'studio-minimal',
+    cardRadius: 14,
+    borderWidth: 1,
+    barStyle: 'flat',
+    paddingScale: 1,
+  },
+  {
+    id: 'industrial',
+    name: 'Industrie',
+    subtitle: 'Braun-Look · LED-Segmente · Orange',
+    themeId: 'braun-signal',
+    cardRadius: 4,
+    borderWidth: 1,
+    barStyle: 'segmented',
+    paddingScale: 0.9,
+  },
+  {
+    id: 'glass',
+    name: 'Spatial Glass',
+    subtitle: 'Doppelring · Milchglas · Mint',
+    themeId: 'spatial-glass',
+    cardRadius: 22,
+    borderWidth: 1,
+    barStyle: 'flat',
+    paddingScale: 1.05,
+  },
+  {
+    id: 'classic',
+    name: 'Klassik OLED',
+    subtitle: 'Originales Sensor-Layout',
+    themeId: 'oled-classic',
+    cardRadius: 12,
+    borderWidth: 2,
+    barStyle: 'glossy',
+    paddingScale: 1,
+  },
+];
 
 export const RESOLUTION_PRESETS: ResolutionPreset[] = [
   { label: 'Full HD', width: 1920, height: 1080, category: 'Standard' },
@@ -12,6 +76,74 @@ export const RESOLUTION_PRESETS: ResolutionPreset[] = [
 ];
 
 export const COLOR_THEMES: ColorTheme[] = [
+  {
+    id: 'apex-obsidian',
+    name: 'Apex Obsidian',
+    background: '#05080f',
+    cardBg: '#0c111b',
+    cardBorder: '#1f2a3c',
+    textPrimary: '#f1f5f9',
+    textMuted: '#8896ab',
+    gaugeTrack: '#192232',
+    gaugeAccent: '#22d3ee',
+    fpsColor: '#38bdf8',
+    barGood: '#34d399',
+    barWarn: '#fbbf24',
+    barCrit: '#fb7185',
+    netDown: '#22d3ee',
+    netUp: '#fb923c',
+  },
+  {
+    id: 'studio-minimal',
+    name: 'Studio Minimal',
+    background: '#090a0d',
+    cardBg: '#12141a',
+    cardBorder: '#232732',
+    textPrimary: '#f4f4f5',
+    textMuted: '#8a919e',
+    gaugeTrack: '#1d212b',
+    gaugeAccent: '#38bdf8',
+    fpsColor: '#d9f99d',
+    barGood: '#4ade80',
+    barWarn: '#facc15',
+    barCrit: '#f87171',
+    netDown: '#7dd3fc',
+    netUp: '#e2e8f0',
+  },
+  {
+    id: 'braun-signal',
+    name: 'Braun Signal',
+    background: '#111214',
+    cardBg: '#17191c',
+    cardBorder: '#2d3035',
+    textPrimary: '#eceae4',
+    textMuted: '#94938e',
+    gaugeTrack: '#26282c',
+    gaugeAccent: '#ff5a1f',
+    fpsColor: '#ff5a1f',
+    barGood: '#34a873',
+    barWarn: '#e8a838',
+    barCrit: '#ff5a1f',
+    netDown: '#eceae4',
+    netUp: '#ff5a1f',
+  },
+  {
+    id: 'spatial-glass',
+    name: 'Spatial Glass',
+    background: '#060913',
+    cardBg: '#0e1424',
+    cardBorder: '#283552',
+    textPrimary: '#eef6ff',
+    textMuted: '#8ea2c0',
+    gaugeTrack: '#1b2640',
+    gaugeAccent: '#6ee7b7',
+    fpsColor: '#7dd3fc',
+    barGood: '#5eead4',
+    barWarn: '#fde047',
+    barCrit: '#fb7185',
+    netDown: '#5eead4',
+    netUp: '#818cf8',
+  },
   {
     id: 'oled-classic',
     name: 'OLED Klassisch',
@@ -88,6 +220,7 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   height: 1080,
   scaleMode: 'fit',
   layoutMode: 'enhanced',
+  designStyle: 'apex',
   refreshMs: 1000,
   alwaysOnTop: false,
   borderless: true,
@@ -130,9 +263,9 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   fanWarnRpm: 1600,
   fanCritRpm: 2200,
 
-  barStyle: 'glossy',
-  cardRadius: 12,
-  borderWidth: 2,
+  barStyle: 'flat',
+  cardRadius: 18,
+  borderWidth: 1,
   paddingScale: 1,
   fontScale: 1,
   showIcons: true,
@@ -355,6 +488,7 @@ refresh_ms=${config.refreshMs}
 
 [Layout]
 mode=${config.layoutMode}
+design_style=${config.designStyle ?? 'apex'}
 show_icons=${config.showIcons ? 1 : 0}
 show_fps_graph=${config.showFpsGraph ? 1 : 0}
 show_net_sparkline=${config.showNetSparkline ? 1 : 0}
@@ -500,6 +634,7 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'refresh_ms') { next.refreshMs = Math.max(250, Math.min(5000, Math.round(toNum(val, next.refreshMs)))); applied++; }
     } else if (section === 'Layout') {
       if (key === 'mode' && (val === 'classic' || val === 'enhanced')) { next.layoutMode = val; applied++; }
+      else if (key === 'design_style' && (val === 'apex' || val === 'minimal' || val === 'industrial' || val === 'glass' || val === 'classic')) { next.designStyle = val; applied++; }
       else if (key === 'bar_style' && (val === 'glossy' || val === 'flat' || val === 'segmented')) { next.barStyle = val; applied++; }
       else if (key === 'show_icons') { next.showIcons = toBool(val); applied++; }
       else if (key === 'show_fps_graph') { next.showFpsGraph = toBool(val); applied++; }

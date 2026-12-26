@@ -37,6 +37,7 @@ add_executable(PCMonitorStudio WIN32
     src/main.cpp
     src/telemetry.cpp
     src/renderer.cpp
+    src/settings_ui.cpp
 )
 
 target_compile_definitions(PCMonitorStudio PRIVATE
@@ -116,7 +117,7 @@ if %ERRORLEVEL%==0 (
     echo [MinGW] Kompiliere direkt mit g++...
     if not exist build mkdir build
     g++ -std=c++17 -O2 -mwindows -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 ^
-        src/main.cpp src/telemetry.cpp src/renderer.cpp ^
+        src/main.cpp src/telemetry.cpp src/renderer.cpp src/settings_ui.cpp ^
         -o build/PCMonitorStudio.exe ^
         -ld2d1 -ldwrite -ldwmapi -lpdh -ldxgi -liphlpapi -lws2_32 -lole32 -lwinhttp -lwinmm -luser32 -lgdi32 -ladvapi32 -lshell32 -loleaut32
     if %ERRORLEVEL% neq 0 goto :error
@@ -196,6 +197,7 @@ struct MonitorConfig {
 
     // Layout-Optionen
     std::string layoutMode = "${config.layoutMode}"; // "classic" oder "enhanced"
+    std::string designStyle = "${config.designStyle ?? 'apex'}"; // "apex", "minimal", "industrial", "glass", "classic"
     std::string barStyle = "${config.barStyle}";     // "glossy", "flat", "segmented"
     bool showIcons = ${config.showIcons ? 'true' : 'false'};
     bool showFpsGraph = ${config.showFpsGraph ? 'true' : 'false'};
@@ -394,6 +396,7 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "refresh_ms") cfg.refreshMs = std::max(200, std::stoi(val));
             } else if (section == "Layout") {
                 if (key == "mode") cfg.layoutMode = val;
+                else if (key == "design_style") cfg.designStyle = val;
                 else if (key == "bar_style") cfg.barStyle = val;
                 else if (key == "show_icons") cfg.showIcons = (val == "1" || val == "true");
                 else if (key == "show_fps_graph") cfg.showFpsGraph = (val == "1" || val == "true");
@@ -525,6 +528,7 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
 
     file << "[Layout]\\n";
     file << "mode=" << cfg.layoutMode << "\\n";
+    file << "design_style=" << cfg.designStyle << "\\n";
     file << "bar_style=" << cfg.barStyle << "\\n";
     file << "show_icons=" << (cfg.showIcons ? 1 : 0) << "\\n";
     file << "show_fps_graph=" << (cfg.showFpsGraph ? 1 : 0) << "\\n";
@@ -2553,10 +2557,13 @@ private:
     bool CreateDeviceResources();
     D2D1_COLOR_F ToD2D(const ColorRGB& c, float alpha = 1.0f) const;
     ColorRGB GetSemanticColor(const MonitorConfig& cfg, float val, float warn, float crit) const;
+    ColorRGB AdjustColor(const ColorRGB& c, float factor) const;
 
+    void DrawAmbientBackdrop(const MonitorConfig& cfg);
     void DrawCard(const D2D1_RECT_F& rect, const MonitorConfig& cfg);
     void DrawProgressBar(const D2D1_RECT_F& rect, float pct, const ColorRGB& color, const MonitorConfig& cfg);
-    void DrawCircularGauge(float cx, float cy, float radius, float pct, float powerW, bool showPower, const MonitorConfig& cfg);
+    void DrawCircularGauge(float cx, float cy, float size, float pct, float powerW, bool showPower, const wchar_t* loadLabel, const ColorRGB& accentColor, const MonitorConfig& cfg);
+    void DrawRamMiniRing(float cx, float cy, float size, float pct, const ColorRGB& color, const MonitorConfig& cfg);
     void DrawFpsGraph(const D2D1_RECT_F& rect, const std::vector<float>& history, float maxVal, float fpsHigh, float fpsAvg, const MonitorConfig& cfg);
     void DrawNetSparkline(const D2D1_RECT_F& rect, const std::vector<float>& down, const std::vector<float>& up, const MonitorConfig& cfg);
     void DrawTempSparkline(const D2D1_RECT_F& rect, const std::vector<float>& history, const ColorRGB& color);
@@ -2570,7 +2577,7 @@ private:
     void DrawWifiIcon(float x, float y, float size, const ColorRGB& color);
     void DrawStorageIcon(float x, float y, float size, const ColorRGB& color);
 
-    void DrawTextStr(const std::wstring& text, const D2D1_RECT_F& rect, IDWriteTextFormat* fmt, const ColorRGB& color);
+    void DrawTextStr(const std::wstring& text, const D2D1_RECT_F& rect, IDWriteTextFormat* fmt, const ColorRGB& color, float alpha = 1.0f);
 
     HWND hwnd_ = nullptr;
     ID2D1Factory* factory_ = nullptr;
@@ -2581,22 +2588,33 @@ private:
     ID2D1SolidColorBrush* brush_ = nullptr;
     ID2D1StrokeStyle* dashStroke_ = nullptr;
     ID2D1StrokeStyle* dotStroke_ = nullptr;
+    ID2D1StrokeStyle* roundStroke_ = nullptr;
     bool cacheDirty_ = true;
 
     IDWriteTextFormat* fmtClock_ = nullptr;
+    IDWriteTextFormat* fmtClockSec_ = nullptr;
     IDWriteTextFormat* fmtTitle_ = nullptr;
     IDWriteTextFormat* fmtTitleLarge_ = nullptr;
+    IDWriteTextFormat* fmtSubtitle_ = nullptr;
     IDWriteTextFormat* fmtValue_ = nullptr;
     IDWriteTextFormat* fmtValueRight_ = nullptr;
     IDWriteTextFormat* fmtValueBold_ = nullptr;
+    IDWriteTextFormat* fmtValueBoldRight_ = nullptr;
     IDWriteTextFormat* fmtLabel_ = nullptr;
+    IDWriteTextFormat* fmtLabelSmall_ = nullptr;
     IDWriteTextFormat* fmtSmall_ = nullptr;
     IDWriteTextFormat* fmtSmallRight_ = nullptr;
+    IDWriteTextFormat* fmtSmallBold_ = nullptr;
     IDWriteTextFormat* fmtSmallCenter_ = nullptr;
     IDWriteTextFormat* fmtTiny_ = nullptr;
     IDWriteTextFormat* fmtTinyRight_ = nullptr;
+    IDWriteTextFormat* fmtTinyCenter_ = nullptr;
     IDWriteTextFormat* fmtGaugePct_ = nullptr;
+    IDWriteTextFormat* fmtGaugePctUnit_ = nullptr;
+    IDWriteTextFormat* fmtGaugePower_ = nullptr;
+    IDWriteTextFormat* fmtRamRing_ = nullptr;
     IDWriteTextFormat* fmtFps_ = nullptr;
+    IDWriteTextFormat* fmtFpsLabel_ = nullptr;
 
     // Zahnrad-Button (Einstellungen) Geometrie & Hover-Status
     D2D1_RECT_F gearRect_ = D2D1::RectF(0, 0, 0, 0);
@@ -2637,21 +2655,32 @@ SensorRenderer::~SensorRenderer() {
     DiscardResources();
     auto safeRel = [](IDWriteTextFormat*& p) { if (p) { p->Release(); p = nullptr; } };
     safeRel(fmtClock_);
+    safeRel(fmtClockSec_);
     safeRel(fmtTitle_);
     safeRel(fmtTitleLarge_);
+    safeRel(fmtSubtitle_);
     safeRel(fmtValue_);
     safeRel(fmtValueRight_);
     safeRel(fmtValueBold_);
+    safeRel(fmtValueBoldRight_);
     safeRel(fmtLabel_);
+    safeRel(fmtLabelSmall_);
     safeRel(fmtSmall_);
     safeRel(fmtSmallRight_);
+    safeRel(fmtSmallBold_);
     safeRel(fmtSmallCenter_);
     safeRel(fmtTiny_);
     safeRel(fmtTinyRight_);
+    safeRel(fmtTinyCenter_);
     safeRel(fmtGaugePct_);
+    safeRel(fmtGaugePctUnit_);
+    safeRel(fmtGaugePower_);
+    safeRel(fmtRamRing_);
     safeRel(fmtFps_);
+    safeRel(fmtFpsLabel_);
     if (dashStroke_) { dashStroke_->Release(); dashStroke_ = nullptr; }
     if (dotStroke_) { dotStroke_->Release(); dotStroke_ = nullptr; }
+    if (roundStroke_) { roundStroke_->Release(); roundStroke_ = nullptr; }
     if (dwrite_) { dwrite_->Release(); dwrite_ = nullptr; }
     if (factory_) { factory_->Release(); factory_ = nullptr; }
 }
@@ -2678,20 +2707,30 @@ bool SensorRenderer::Initialize(HWND hwnd) {
         }
     };
 
-    mkFmt(L"Segoe UI", 104.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtClock_);
-    mkFmt(L"Segoe UI",  34.0f, DWRITE_FONT_WEIGHT_MEDIUM,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtTitle_);
-    mkFmt(L"Segoe UI",  44.0f, DWRITE_FONT_WEIGHT_MEDIUM,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtTitleLarge_);
-    mkFmt(L"Consolas",  30.0f, DWRITE_FONT_WEIGHT_REGULAR,   DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtValue_);
-    mkFmt(L"Consolas",  31.0f, DWRITE_FONT_WEIGHT_REGULAR,   DWRITE_TEXT_ALIGNMENT_TRAILING, true, &fmtValueRight_);
-    mkFmt(L"Consolas",  30.0f, DWRITE_FONT_WEIGHT_BOLD,      DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtValueBold_);
-    mkFmt(L"Segoe UI",  28.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtLabel_);
-    mkFmt(L"Consolas",  20.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtSmall_);
-    mkFmt(L"Consolas",  20.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_TRAILING, true, &fmtSmallRight_);
-    mkFmt(L"Consolas",  25.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_CENTER,   true, &fmtSmallCenter_);
-    mkFmt(L"Consolas",  15.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtTiny_);
-    mkFmt(L"Consolas",  15.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_TRAILING, true, &fmtTinyRight_);
-    mkFmt(L"Consolas",  72.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,   true, &fmtGaugePct_);
-    mkFmt(L"Consolas",  72.0f, DWRITE_FONT_WEIGHT_BOLD,      DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtFps_);
+    mkFmt(L"Segoe UI", 108.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtClock_);
+    mkFmt(L"Segoe UI",  76.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtClockSec_);
+    mkFmt(L"Segoe UI",  32.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtTitle_);
+    mkFmt(L"Segoe UI",  29.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtTitleLarge_);
+    mkFmt(L"Segoe UI",  16.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtSubtitle_);
+    mkFmt(L"Consolas",  27.0f, DWRITE_FONT_WEIGHT_REGULAR,   DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtValue_);
+    mkFmt(L"Consolas",  28.0f, DWRITE_FONT_WEIGHT_REGULAR,   DWRITE_TEXT_ALIGNMENT_TRAILING, true, &fmtValueRight_);
+    mkFmt(L"Consolas",  29.0f, DWRITE_FONT_WEIGHT_BOLD,      DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtValueBold_);
+    mkFmt(L"Consolas",  29.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, true, &fmtValueBoldRight_);
+    mkFmt(L"Segoe UI",  23.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtLabel_);
+    mkFmt(L"Segoe UI",  18.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtLabelSmall_);
+    mkFmt(L"Consolas",  19.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtSmall_);
+    mkFmt(L"Consolas",  19.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_TRAILING, true, &fmtSmallRight_);
+    mkFmt(L"Consolas",  21.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtSmallBold_);
+    mkFmt(L"Consolas",  23.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_CENTER,   true, &fmtSmallCenter_);
+    mkFmt(L"Consolas",  14.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtTiny_);
+    mkFmt(L"Consolas",  14.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_TRAILING, true, &fmtTinyRight_);
+    mkFmt(L"Segoe UI",  14.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_CENTER,   true, &fmtTinyCenter_);
+    mkFmt(L"Segoe UI",  74.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,   true, &fmtGaugePct_);
+    mkFmt(L"Segoe UI",  32.0f, DWRITE_FONT_WEIGHT_MEDIUM,    DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtGaugePctUnit_);
+    mkFmt(L"Consolas",  24.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_CENTER,   true, &fmtGaugePower_);
+    mkFmt(L"Segoe UI",  26.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,   true, &fmtRamRing_);
+    mkFmt(L"Segoe UI",  84.0f, DWRITE_FONT_WEIGHT_BOLD,      DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtFps_);
+    mkFmt(L"Segoe UI",  28.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,  true, &fmtFpsLabel_);
 
     D2D1_STROKE_STYLE_PROPERTIES dashProps = D2D1::StrokeStyleProperties();
     dashProps.dashStyle = D2D1_DASH_STYLE_DASH;
@@ -2699,6 +2738,11 @@ bool SensorRenderer::Initialize(HWND hwnd) {
     D2D1_STROKE_STYLE_PROPERTIES dotProps = D2D1::StrokeStyleProperties();
     dotProps.dashStyle = D2D1_DASH_STYLE_DOT;
     factory_->CreateStrokeStyle(dotProps, nullptr, 0, &dotStroke_);
+    D2D1_STROKE_STYLE_PROPERTIES roundProps = D2D1::StrokeStyleProperties();
+    roundProps.startCap = D2D1_CAP_STYLE_ROUND;
+    roundProps.endCap = D2D1_CAP_STYLE_ROUND;
+    roundProps.lineJoin = D2D1_LINE_JOIN_ROUND;
+    factory_->CreateStrokeStyle(roundProps, nullptr, 0, &roundStroke_);
 
     return CreateDeviceResources();
 }
@@ -2762,23 +2806,90 @@ D2D1_COLOR_F SensorRenderer::ToD2D(const ColorRGB& c, float alpha) const {
     return D2D1::ColorF(c.r, c.g, c.b, alpha);
 }
 
+ColorRGB SensorRenderer::AdjustColor(const ColorRGB& c, float factor) const {
+    return {
+        std::clamp(c.r * factor, 0.0f, 1.0f),
+        std::clamp(c.g * factor, 0.0f, 1.0f),
+        std::clamp(c.b * factor, 0.0f, 1.0f)
+    };
+}
+
 ColorRGB SensorRenderer::GetSemanticColor(const MonitorConfig& cfg, float val, float warn, float crit) const {
     if (val >= crit) return cfg.barCrit;
     if (val >= warn) return cfg.barWarn;
     return cfg.barGood;
 }
 
-void SensorRenderer::DrawTextStr(const std::wstring& text, const D2D1_RECT_F& rect, IDWriteTextFormat* fmt, const ColorRGB& color) {
+void SensorRenderer::DrawTextStr(const std::wstring& text, const D2D1_RECT_F& rect, IDWriteTextFormat* fmt, const ColorRGB& color, float alpha) {
     if (!fmt || !brush_) return;
-    brush_->SetColor(ToD2D(color));
+    brush_->SetColor(ToD2D(color, alpha));
     target_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), fmt, rect, brush_);
 }
 
+void SensorRenderer::DrawAmbientBackdrop(const MonitorConfig& cfg) {
+    target_->Clear(ToD2D(cfg.background));
+    auto drawGlow = [&](float cx, float cy, float rx, float ry, const ColorRGB& col, float alpha) {
+        D2D1_GRADIENT_STOP gs[2] = {
+            { 0.0f, ToD2D(col, alpha) },
+            { 1.0f, ToD2D(col, 0.0f) }
+        };
+        ID2D1GradientStopCollection* stops = nullptr;
+        if (SUCCEEDED(target_->CreateGradientStopCollection(gs, 2, &stops))) {
+            ID2D1RadialGradientBrush* rgb = nullptr;
+            if (SUCCEEDED(target_->CreateRadialGradientBrush(
+                    D2D1::RadialGradientBrushProperties(D2D1::Point2F(cx, cy), D2D1::Point2F(0, 0), rx, ry),
+                    stops, &rgb))) {
+                target_->FillRectangle(D2D1::RectF(0, 0, BASE_W, BASE_H), rgb);
+                rgb->Release();
+            }
+            stops->Release();
+        }
+    };
+
+    if (cfg.designStyle == "apex") {
+        drawGlow(BASE_W * 0.16f, BASE_H * 0.14f, BASE_W * 0.68f, BASE_H * 0.54f, cfg.gaugeAccent, 0.13f);
+        drawGlow(BASE_W * 0.86f, BASE_H * 0.84f, BASE_W * 0.56f, BASE_H * 0.48f, cfg.fpsColor, 0.11f);
+    } else if (cfg.designStyle == "glass") {
+        drawGlow(BASE_W * 0.18f, BASE_H * 0.20f, BASE_W * 0.65f, BASE_H * 0.60f, cfg.gaugeAccent, 0.18f);
+        drawGlow(BASE_W * 0.84f, BASE_H * 0.22f, BASE_W * 0.60f, BASE_H * 0.55f, {0.388f, 0.400f, 0.945f}, 0.16f);
+        drawGlow(BASE_W * 0.50f, BASE_H * 0.92f, BASE_W * 0.58f, BASE_H * 0.50f, cfg.fpsColor, 0.14f);
+    } else if (cfg.designStyle == "industrial") {
+        brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.025f));
+        for (float x = 0.0f; x <= BASE_W; x += 48.0f) {
+            target_->DrawLine(D2D1::Point2F(x, 0.0f), D2D1::Point2F(x, BASE_H), brush_, 1.0f);
+        }
+        for (float y = 0.0f; y <= BASE_H; y += 48.0f) {
+            target_->DrawLine(D2D1::Point2F(0.0f, y), D2D1::Point2F(BASE_W, y), brush_, 1.0f);
+        }
+    }
+}
+
 void SensorRenderer::DrawCard(const D2D1_RECT_F& rect, const MonitorConfig& cfg) {
+    const bool isGlass = (cfg.designStyle == "glass");
+    const bool isApex = (cfg.designStyle == "apex");
+    const bool isModern = (cfg.designStyle != "classic");
+    const bool isIndustrial = (cfg.designStyle == "industrial");
+
     D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, cfg.cardRadius, cfg.cardRadius);
-    brush_->SetColor(ToD2D(cfg.cardBg));
+    float bgAlpha = isGlass ? 0.72f : (isApex ? 0.90f : 1.0f);
+    brush_->SetColor(ToD2D(cfg.cardBg, bgAlpha));
     target_->FillRoundedRectangle(rr, brush_);
-    brush_->SetColor(ToD2D(cfg.cardBorder));
+
+    if (isModern && !isIndustrial) {
+        float inset = std::max(8.0f, cfg.cardRadius * 0.65f);
+        brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (isApex || isGlass) ? 0.065f : 0.04f));
+        target_->DrawLine(
+            D2D1::Point2F(rect.left + inset, rect.top + 1.0f),
+            D2D1::Point2F(rect.right - inset, rect.top + 1.0f),
+            brush_, 1.0f
+        );
+    }
+
+    if (isGlass) {
+        brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.11f));
+    } else {
+        brush_->SetColor(ToD2D(cfg.cardBorder));
+    }
     target_->DrawRoundedRectangle(rr, brush_, cfg.borderWidth);
 }
 
@@ -2886,67 +2997,162 @@ void SensorRenderer::DrawStorageIcon(float x, float y, float s, const ColorRGB& 
 
 void SensorRenderer::DrawProgressBar(const D2D1_RECT_F& rect, float pct, const ColorRGB& color, const MonitorConfig& cfg) {
     float clamped = std::clamp(pct, 0.0f, 100.0f);
+    const bool isRounded = (cfg.designStyle != "industrial" && cfg.designStyle != "classic");
+    const bool isGlow = (cfg.designStyle == "apex" || cfg.designStyle == "glass");
+    const float h = std::max(2.0f, rect.bottom - rect.top);
+    const float rad = isRounded ? (h * 0.5f) : 3.0f;
+
     if (cfg.barStyle == "segmented") {
-        const int segs = 20;
+        const int segs = 22;
         float gap = 3.0f;
         float w = (rect.right - rect.left - gap * (segs - 1)) / segs;
         int active = static_cast<int>(std::round((clamped / 100.0f) * segs));
         for (int i = 0; i < segs; ++i) {
             D2D1_RECT_F s = D2D1::RectF(rect.left + i * (w + gap), rect.top, rect.left + i * (w + gap) + w, rect.bottom);
-            brush_->SetColor(i < active ? ToD2D(color) : ToD2D({0.12f, 0.13f, 0.15f}));
+            brush_->SetColor(i < active ? ToD2D(color) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.06f));
             target_->FillRoundedRectangle(D2D1::RoundedRect(s, 2.0f, 2.0f), brush_);
         }
         return;
     }
 
-    D2D1_ROUNDED_RECT track = D2D1::RoundedRect(rect, 3.0f, 3.0f);
-    brush_->SetColor(ToD2D({0.12f, 0.13f, 0.16f}));
+    D2D1_ROUNDED_RECT track = D2D1::RoundedRect(rect, rad, rad);
+    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f));
     target_->FillRoundedRectangle(track, brush_);
 
     if (clamped > 0.3f) {
-        float fillW = (rect.right - rect.left) * (clamped / 100.0f);
-        D2D1_RECT_F fillRect = D2D1::RectF(rect.left, rect.top, rect.left + fillW, rect.bottom);
+        float fillW = std::max(isRounded ? std::min(h, rect.right - rect.left) : 2.0f, (rect.right - rect.left) * (clamped / 100.0f));
+        D2D1_RECT_F fillRect = D2D1::RectF(rect.left, rect.top, std::min(rect.right, rect.left + fillW), rect.bottom);
+        float fillRad = isRounded ? (h * 0.5f) : 2.0f;
+
+        if (isGlow && clamped > 2.0f) {
+            D2D1_RECT_F glowRect = D2D1::RectF(fillRect.left - 1.5f, fillRect.top - 2.5f, fillRect.right + 1.5f, fillRect.bottom + 2.5f);
+            brush_->SetColor(ToD2D(color, 0.22f));
+            target_->FillRoundedRectangle(D2D1::RoundedRect(glowRect, fillRad + 2.5f, fillRad + 2.5f), brush_);
+        }
+
         if (cfg.barStyle == "glossy") {
             ID2D1GradientStopCollection* stops = nullptr;
+            ColorRGB bright = AdjustColor(color, 1.18f);
+            ColorRGB dark = AdjustColor(color, 0.65f);
             D2D1_GRADIENT_STOP gs[3] = {
-                {0.0f, D2D1::ColorF(std::min(1.0f, color.r * 1.15f), std::min(1.0f, color.g * 1.15f), std::min(1.0f, color.b * 1.15f), 1.0f)},
+                {0.0f, ToD2D(bright)},
                 {0.45f, ToD2D(color)},
-                {1.0f, D2D1::ColorF(color.r * 0.55f, color.g * 0.55f, color.b * 0.55f, 1.0f)}
+                {1.0f, ToD2D(dark)}
             };
             if (SUCCEEDED(target_->CreateGradientStopCollection(gs, 3, &stops))) {
                 ID2D1LinearGradientBrush* lgb = nullptr;
                 if (SUCCEEDED(target_->CreateLinearGradientBrush(
                         D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, rect.top), D2D1::Point2F(0, rect.bottom)),
                         stops, &lgb))) {
-                    target_->FillRoundedRectangle(D2D1::RoundedRect(fillRect, 2.0f, 2.0f), lgb);
+                    target_->FillRoundedRectangle(D2D1::RoundedRect(fillRect, fillRad, fillRad), lgb);
+                    lgb->Release();
+                }
+                stops->Release();
+                return;
+            }
+        } else if (isGlow) {
+            ID2D1GradientStopCollection* stops = nullptr;
+            ColorRGB startC = AdjustColor(color, 0.82f);
+            ColorRGB endC = AdjustColor(color, 1.18f);
+            D2D1_GRADIENT_STOP gs[3] = {
+                {0.0f, ToD2D(startC)},
+                {0.68f, ToD2D(color)},
+                {1.0f, ToD2D(endC)}
+            };
+            if (SUCCEEDED(target_->CreateGradientStopCollection(gs, 3, &stops))) {
+                ID2D1LinearGradientBrush* lgb = nullptr;
+                if (SUCCEEDED(target_->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(fillRect.left, 0), D2D1::Point2F(fillRect.right, 0)),
+                        stops, &lgb))) {
+                    target_->FillRoundedRectangle(D2D1::RoundedRect(fillRect, fillRad, fillRad), lgb);
                     lgb->Release();
                 }
                 stops->Release();
                 return;
             }
         }
+
         brush_->SetColor(ToD2D(color));
-        target_->FillRoundedRectangle(D2D1::RoundedRect(fillRect, 2.0f, 2.0f), brush_);
+        target_->FillRoundedRectangle(D2D1::RoundedRect(fillRect, fillRad, fillRad), brush_);
     }
 }
 
-void SensorRenderer::DrawCircularGauge(float cx, float cy, float radius, float pct, float powerW, bool showPower, const MonitorConfig& cfg) {
-    float stroke = 22.0f;
-    float startDeg = 115.0f;
-    float sweepDeg = 250.0f;
-    auto drawArc = [&](float fromDeg, float toDeg, const ColorRGB& color) {
-        if (toDeg - fromDeg <= 0.5f) return;
+void SensorRenderer::DrawRamMiniRing(float cx, float cy, float size, float pct, const ColorRGB& color, const MonitorConfig& cfg) {
+    float clamped = std::clamp(pct, 0.0f, 100.0f);
+    const bool isMinimal = (cfg.designStyle == "minimal");
+    const bool isIndustrial = (cfg.designStyle == "industrial");
+    float stroke = isMinimal ? 7.0f : 10.0f;
+    float r = (size - stroke) * 0.5f - 2.0f;
+
+    brush_->SetColor(ToD2D(cfg.gaugeTrack));
+    target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush_, stroke);
+
+    if (clamped > 0.5f) {
+        if (clamped >= 99.5f) {
+            brush_->SetColor(ToD2D(color));
+            target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush_, stroke);
+        } else {
+            float startDeg = -90.0f;
+            float sweepDeg = 360.0f * (clamped / 100.0f);
+            float r0 = startDeg * PI_F / 180.0f;
+            float r1 = (startDeg + sweepDeg) * PI_F / 180.0f;
+            ID2D1PathGeometry* geo = nullptr;
+            if (SUCCEEDED(factory_->CreatePathGeometry(&geo))) {
+                ID2D1GeometrySink* sink = nullptr;
+                if (SUCCEEDED(geo->Open(&sink))) {
+                    sink->BeginFigure(D2D1::Point2F(cx + r * std::cos(r0), cy + r * std::sin(r0)), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink->AddArc(D2D1::ArcSegment(
+                        D2D1::Point2F(cx + r * std::cos(r1), cy + r * std::sin(r1)),
+                        D2D1::SizeF(r, r), 0.0f,
+                        D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        (sweepDeg > 180.0f) ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL
+                    ));
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink->Close();
+                    sink->Release();
+                }
+                brush_->SetColor(ToD2D(color));
+                target_->DrawGeometry(geo, brush_, stroke, isIndustrial ? nullptr : roundStroke_);
+                geo->Release();
+            }
+        }
+    }
+
+    wchar_t buf[32] = {};
+    swprintf_s(buf, L"%d%%", static_cast<int>(std::round(clamped)));
+    DrawTextStr(buf, D2D1::RectF(cx - size * 0.5f, cy - 22.0f, cx + size * 0.5f, cy + 22.0f), fmtRamRing_, cfg.textPrimary);
+}
+
+void SensorRenderer::DrawCircularGauge(float cx, float cy, float size, float pct, float powerW, bool showPower, const wchar_t* loadLabel, const ColorRGB& accentColor, const MonitorConfig& cfg) {
+    const bool isIndustrial = (cfg.designStyle == "industrial");
+    const bool isApex = (cfg.designStyle == "apex");
+    const bool isGlass = (cfg.designStyle == "glass");
+    const bool isMinimal = (cfg.designStyle == "minimal");
+    const bool isClassic = (cfg.designStyle == "classic");
+
+    float gcy = isIndustrial ? (cy + size * 0.06f) : cy;
+    float startDeg = isIndustrial ? 180.0f : isApex ? 135.0f : (isGlass || isMinimal) ? 130.0f : 115.0f;
+    float sweepDeg = isIndustrial ? 180.0f : isApex ? 270.0f : (isGlass || isMinimal) ? 280.0f : 250.0f;
+    float stroke = isApex ? 16.0f : isGlass ? 14.0f : isMinimal ? 10.0f : isIndustrial ? 14.0f : 22.0f;
+    float radius = (isApex || isGlass) ? (size * 0.39f) : (isMinimal || isIndustrial) ? (size * 0.41f) : ((size - stroke) * 0.5f - 4.0f);
+    ID2D1StrokeStyle* arcCap = (isClassic || isIndustrial) ? nullptr : roundStroke_;
+
+    float clamped = std::clamp(pct, 0.0f, 100.0f);
+    ColorRGB dynEnd = (clamped >= 90.0f) ? cfg.barCrit : (clamped >= 70.0f) ? cfg.barWarn : (isGlass ? cfg.barGood : accentColor);
+    ColorRGB topStop = (clamped >= 70.0f) ? cfg.barCrit : dynEnd;
+
+    auto makeArcGeo = [&](float r, float fromDeg, float toDeg) -> ID2D1PathGeometry* {
+        if (toDeg - fromDeg <= 0.5f) return nullptr;
         ID2D1PathGeometry* geo = nullptr;
-        if (FAILED(factory_->CreatePathGeometry(&geo))) return;
+        if (FAILED(factory_->CreatePathGeometry(&geo))) return nullptr;
         ID2D1GeometrySink* sink = nullptr;
         if (SUCCEEDED(geo->Open(&sink))) {
             float r0 = fromDeg * PI_F / 180.0f;
             float r1 = toDeg * PI_F / 180.0f;
-            D2D1_POINT_2F p0 = D2D1::Point2F(cx + radius * std::cos(r0), cy + radius * std::sin(r0));
-            D2D1_POINT_2F p1 = D2D1::Point2F(cx + radius * std::cos(r1), cy + radius * std::sin(r1));
-            sink->BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->BeginFigure(D2D1::Point2F(cx + r * std::cos(r0), gcy + r * std::sin(r0)), D2D1_FIGURE_BEGIN_HOLLOW);
             sink->AddArc(D2D1::ArcSegment(
-                p1, D2D1::SizeF(radius, radius), 0.0f,
+                D2D1::Point2F(cx + r * std::cos(r1), gcy + r * std::sin(r1)),
+                D2D1::SizeF(r, r), 0.0f,
                 D2D1_SWEEP_DIRECTION_CLOCKWISE,
                 (toDeg - fromDeg > 180.0f) ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL
             ));
@@ -2954,57 +3160,166 @@ void SensorRenderer::DrawCircularGauge(float cx, float cy, float radius, float p
             sink->Close();
             sink->Release();
         }
-        brush_->SetColor(ToD2D(color));
-        target_->DrawGeometry(geo, brush_, stroke);
-        geo->Release();
+        return geo;
     };
 
-    drawArc(startDeg, startDeg + sweepDeg, cfg.gaugeTrack);
-    float clamped = std::clamp(pct, 0.0f, 100.0f);
-    drawArc(startDeg, startDeg + (sweepDeg * clamped / 100.0f), cfg.gaugeAccent);
-
-    wchar_t buf[32] = {};
-    swprintf_s(buf, L"%d%%", static_cast<int>(std::round(clamped)));
-    DrawTextStr(buf, D2D1::RectF(cx - 125, cy - 50, cx + 125, cy + 34), fmtGaugePct_, cfg.textPrimary);
-
-    if (showPower) {
-        swprintf_s(buf, L"%.2f W", powerW);
-        DrawTextStr(buf, D2D1::RectF(cx - 115, cy + 44, cx + 115, cy + 84), fmtSmallCenter_, cfg.textMuted);
+    // Subtle outer guide halo on Apex
+    if (isApex) {
+        if (auto* halo = makeArcGeo(radius + 16.0f, startDeg, startDeg + sweepDeg)) {
+            brush_->SetColor(ToD2D(cfg.textPrimary, 0.08f));
+            target_->DrawGeometry(halo, brush_, 1.5f, nullptr);
+            halo->Release();
+        }
     }
 
-    DrawTextStr(L"Load", D2D1::RectF(cx - 28, cy + radius - 22, cx + 105, cy + radius + 22), fmtLabel_, cfg.textMuted);
+    // Secondary inner ring on Glass
+    if (isGlass) {
+        if (auto* innerTrack = makeArcGeo(radius - 22.0f, startDeg, startDeg + sweepDeg)) {
+            brush_->SetColor(ToD2D(cfg.textPrimary, 0.07f));
+            target_->DrawGeometry(innerTrack, brush_, 7.0f, roundStroke_);
+            innerTrack->Release();
+        }
+        if (clamped > 0.5f) {
+            if (auto* innerProg = makeArcGeo(radius - 22.0f, startDeg, startDeg + sweepDeg * clamped / 100.0f)) {
+                brush_->SetColor(ToD2D(cfg.barGood, 0.45f));
+                target_->DrawGeometry(innerProg, brush_, 7.0f, roundStroke_);
+                innerProg->Release();
+            }
+        }
+    }
+
+    // Precision tick marks on Apex & Industrial
+    if (isApex || isIndustrial) {
+        int tickCount = isIndustrial ? 24 : 36;
+        for (int i = 0; i <= tickCount; ++i) {
+            float deg = startDeg + (sweepDeg * static_cast<float>(i)) / static_cast<float>(tickCount);
+            float rad = deg * PI_F / 180.0f;
+            bool isMajor = (i % 6 == 0);
+            float innerR = radius - (isApex ? 24.0f : 18.0f) - (isMajor ? 7.0f : 0.0f);
+            float outerR = radius - (isApex ? 18.0f : 13.0f);
+            float frac = static_cast<float>(i) / static_cast<float>(tickCount);
+            bool active = (frac * 100.0f <= clamped);
+            bool isRedline = (frac >= 0.84f);
+
+            if (isRedline) {
+                brush_->SetColor(ToD2D(cfg.barCrit, active ? 0.95f : 0.35f));
+            } else if (active) {
+                brush_->SetColor(ToD2D(accentColor, isIndustrial ? 1.0f : 0.95f));
+            } else {
+                brush_->SetColor(ToD2D(cfg.textPrimary, isMajor ? 0.28f : 0.14f));
+            }
+            target_->DrawLine(
+                D2D1::Point2F(cx + innerR * std::cos(rad), gcy + innerR * std::sin(rad)),
+                D2D1::Point2F(cx + outerR * std::cos(rad), gcy + outerR * std::sin(rad)),
+                brush_, isMajor ? 2.4f : 1.3f, roundStroke_
+            );
+        }
+    }
+
+    // Track
+    if (auto* track = makeArcGeo(radius, startDeg, startDeg + sweepDeg)) {
+        brush_->SetColor(ToD2D(cfg.gaugeTrack));
+        target_->DrawGeometry(track, brush_, stroke, arcCap);
+        track->Release();
+    }
+
+    // Progress arc
+    float progressEnd = startDeg + (sweepDeg * clamped / 100.0f);
+    if (clamped > 0.5f) {
+        if (auto* prog = makeArcGeo(radius, startDeg, progressEnd)) {
+            if (isApex || isGlass) {
+                // Soft glow under-stroke (D2D 1.0 compatible)
+                brush_->SetColor(ToD2D(dynEnd, isGlass ? 0.22f : 0.18f));
+                target_->DrawGeometry(prog, brush_, stroke + (isGlass ? 10.0f : 7.0f), arcCap);
+
+                D2D1_GRADIENT_STOP gs[3] = {
+                    { 0.0f, ToD2D(accentColor) },
+                    { 0.55f, ToD2D(isGlass ? cfg.barGood : dynEnd) },
+                    { 1.0f, ToD2D(topStop) }
+                };
+                ID2D1GradientStopCollection* stops = nullptr;
+                bool drewGrad = false;
+                if (SUCCEEDED(target_->CreateGradientStopCollection(gs, 3, &stops))) {
+                    ID2D1LinearGradientBrush* lgb = nullptr;
+                    if (SUCCEEDED(target_->CreateLinearGradientBrush(
+                            D2D1::LinearGradientBrushProperties(
+                                D2D1::Point2F(cx - radius, gcy + radius),
+                                D2D1::Point2F(cx + radius, gcy - radius)),
+                            stops, &lgb))) {
+                        target_->DrawGeometry(prog, lgb, stroke, arcCap);
+                        lgb->Release();
+                        drewGrad = true;
+                    }
+                    stops->Release();
+                }
+                if (!drewGrad) {
+                    brush_->SetColor(ToD2D(dynEnd));
+                    target_->DrawGeometry(prog, brush_, stroke, arcCap);
+                }
+            } else {
+                brush_->SetColor(ToD2D(dynEnd));
+                target_->DrawGeometry(prog, brush_, stroke, arcCap);
+            }
+            prog->Release();
+        }
+    }
+
+    // Crisp tip beacon dot
+    if (clamped > 1.0f && (isApex || isGlass || isIndustrial)) {
+        float endRad = progressEnd * PI_F / 180.0f;
+        D2D1_POINT_2F dot = D2D1::Point2F(cx + radius * std::cos(endRad), gcy + radius * std::sin(endRad));
+        float dotR = isIndustrial ? 5.0f : 4.5f;
+        brush_->SetColor(isIndustrial ? ToD2D(cfg.textPrimary) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+        target_->FillEllipse(D2D1::Ellipse(dot, dotR, dotR), brush_);
+        if (isApex || isGlass) {
+            brush_->SetColor(ToD2D(dynEnd));
+            target_->DrawEllipse(D2D1::Ellipse(dot, dotR, dotR), brush_, 2.0f);
+        }
+    }
+
+    // Center readout
+    float textCy = isIndustrial ? (gcy + 14.0f) : (gcy + (isApex ? 2.0f : 0.0f));
+    wchar_t buf[32] = {};
+    int pctInt = static_cast<int>(std::round(clamped));
+    swprintf_s(buf, L"%d", pctInt);
+    float numOffset = (pctInt >= 100) ? 14.0f : (pctInt >= 10 ? 10.0f : 8.0f);
+    DrawTextStr(buf, D2D1::RectF(cx - 110.0f - numOffset, textCy - 56.0f, cx + 110.0f - numOffset, textCy + 26.0f), fmtGaugePct_, cfg.textPrimary);
+    float unitX = (pctInt >= 100) ? (cx + 50.0f) : (pctInt >= 10 ? (cx + 34.0f) : (cx + 16.0f));
+    DrawTextStr(L"%", D2D1::RectF(unitX, textCy - 30.0f, unitX + 46.0f, textCy + 22.0f), fmtGaugePctUnit_, cfg.textMuted);
+
+    if (showPower) {
+        swprintf_s(buf, L"%.1f W", powerW);
+        DrawTextStr(buf, D2D1::RectF(cx - 110.0f, textCy + 34.0f, cx + 110.0f, textCy + 70.0f), fmtGaugePower_, isApex ? cfg.textPrimary : cfg.textMuted, isApex ? 0.90f : 1.0f);
+    }
+
+    DrawTextStr(loadLabel ? loadLabel : L"LOAD", D2D1::RectF(cx - 110.0f, textCy + 70.0f, cx + 110.0f, textCy + 98.0f), fmtTinyCenter_, cfg.textMuted, 0.72f);
 }
 
 void SensorRenderer::DrawFpsGraph(const D2D1_RECT_F& rect, const std::vector<float>& history, float maxVal, float fpsHigh, float fpsAvg, const MonitorConfig& cfg) {
-    // Highcharts-Stil dunkler Areaspline Container
-    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, 4.0f, 4.0f);
-    brush_->SetColor(D2D1::ColorF(0.02f, 0.024f, 0.031f, 1.0f));
+    const bool isClassic = (cfg.designStyle == "classic");
+    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, isClassic ? 4.0f : 12.0f, isClassic ? 4.0f : 12.0f);
+    brush_->SetColor(isClassic ? D2D1::ColorF(0.02f, 0.024f, 0.031f, 1.0f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.02f));
     target_->FillRoundedRectangle(rr, brush_);
 
-    float axisLeftW = 42.0f;
-    D2D1_RECT_F plot = D2D1::RectF(rect.left + axisLeftW, rect.top + 10.0f, rect.right - 10.0f, rect.bottom - 10.0f);
+    float axisLeftW = 38.0f;
+    D2D1_RECT_F plot = D2D1::RectF(rect.left + axisLeftW, rect.top + 10.0f, rect.right - 8.0f, rect.bottom - 10.0f);
     float w = std::max(10.0f, plot.right - plot.left);
     float h = std::max(10.0f, plot.bottom - plot.top);
 
     float rawMax = std::max(100.0f, std::max(maxVal, fpsHigh * 1.1f));
     float safeMax = std::ceil(rawMax / 10.0f) * 10.0f;
 
-    // Horizontale & vertikale Highcharts Grid-Linien + Y-Achsen-Ticks (0, mid, max)
+    // Horizontale gestrichelte Grid-Linien + Y-Achsen-Ticks
     const int ySteps = 3;
     for (int i = 0; i <= ySteps; ++i) {
         float t = static_cast<float>(i) / static_cast<float>(ySteps);
         float y = plot.bottom - t * h;
-        brush_->SetColor(D2D1::ColorF(0.14f, 0.16f, 0.19f, 1.0f));
-        target_->DrawLine(D2D1::Point2F(plot.left, y), D2D1::Point2F(plot.right, y), brush_, 1.0f);
+        brush_->SetColor(ToD2D(cfg.textMuted, isClassic ? 0.22f : 0.14f));
+        target_->DrawLine(D2D1::Point2F(plot.left, y), D2D1::Point2F(plot.right, y), brush_, 1.0f, i == 0 ? nullptr : dashStroke_);
 
         wchar_t tickBuf[16] = {};
         swprintf_s(tickBuf, L"%d", static_cast<int>(std::round(safeMax * t)));
-        DrawTextStr(tickBuf, D2D1::RectF(rect.left + 2.0f, y - 9.0f, plot.left - 5.0f, y + 9.0f), fmtTinyRight_, cfg.textMuted);
-    }
-    for (int i = 1; i < 6; ++i) {
-        float x = plot.left + (w * static_cast<float>(i)) / 6.0f;
-        brush_->SetColor(D2D1::ColorF(0.10f, 0.12f, 0.15f, 1.0f));
-        target_->DrawLine(D2D1::Point2F(x, plot.top), D2D1::Point2F(x, plot.bottom), brush_, 1.0f);
+        DrawTextStr(tickBuf, D2D1::RectF(rect.left + 2.0f, y - 9.0f, plot.left - 6.0f, y + 9.0f), fmtTinyRight_, cfg.textMuted);
     }
 
     if (history.size() >= 2) {
@@ -3017,7 +3332,6 @@ void SensorRenderer::DrawFpsGraph(const D2D1_RECT_F& rect, const std::vector<flo
             pts.push_back(D2D1::Point2F(x, y));
         }
 
-        // Glatte Bezier-Kurve (Catmull-Rom -> Cubic Bezier wie Highcharts areaspline!)
         auto addSpline = [&](ID2D1GeometrySink* sink) {
             for (size_t i = 0; i + 1 < pts.size(); ++i) {
                 D2D1_POINT_2F p0 = (i == 0) ? pts[i] : pts[i - 1];
@@ -3032,7 +3346,7 @@ void SensorRenderer::DrawFpsGraph(const D2D1_RECT_F& rect, const std::vector<flo
             }
         };
 
-        // Vertikaler Linear-Gradient fuer Area-Fuellung
+        // Vertikaler 3-Stop Linear-Gradient fuer Area-Fuellung
         ID2D1PathGeometry* fillGeo = nullptr;
         if (SUCCEEDED(factory_->CreatePathGeometry(&fillGeo))) {
             ID2D1GeometrySink* sink = nullptr;
@@ -3046,19 +3360,17 @@ void SensorRenderer::DrawFpsGraph(const D2D1_RECT_F& rect, const std::vector<flo
                 sink->Release();
             }
 
-            D2D1_GRADIENT_STOP stops[2] = {};
-            stops[0].position = 0.0f;
-            stops[0].color = ToD2D(cfg.fpsColor, 0.36f);
-            stops[1].position = 1.0f;
-            stops[1].color = ToD2D(cfg.fpsColor, 0.02f);
-
+            D2D1_GRADIENT_STOP stops[3] = {
+                { 0.0f, ToD2D(cfg.fpsColor, isClassic ? 0.36f : 0.42f) },
+                { 0.65f, ToD2D(cfg.fpsColor, 0.10f) },
+                { 1.0f, ToD2D(cfg.fpsColor, 0.0f) }
+            };
             ID2D1GradientStopCollection* stopCol = nullptr;
-            if (SUCCEEDED(target_->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &stopCol))) {
+            if (SUCCEEDED(target_->CreateGradientStopCollection(stops, 3, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &stopCol))) {
                 ID2D1LinearGradientBrush* gradBrush = nullptr;
                 if (SUCCEEDED(target_->CreateLinearGradientBrush(
                         D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, plot.top), D2D1::Point2F(0, plot.bottom)),
-                        stopCol,
-                        &gradBrush))) {
+                        stopCol, &gradBrush))) {
                     target_->FillGeometry(fillGeo, gradBrush);
                     gradBrush->Release();
                 }
@@ -3067,7 +3379,7 @@ void SensorRenderer::DrawFpsGraph(const D2D1_RECT_F& rect, const std::vector<flo
             fillGeo->Release();
         }
 
-        // Glatte Hauptlinie
+        // Glatte Hauptlinie mit Soft-Glow
         ID2D1PathGeometry* lineGeo = nullptr;
         if (SUCCEEDED(factory_->CreatePathGeometry(&lineGeo))) {
             ID2D1GeometrySink* sink = nullptr;
@@ -3078,85 +3390,139 @@ void SensorRenderer::DrawFpsGraph(const D2D1_RECT_F& rect, const std::vector<flo
                 sink->Close();
                 sink->Release();
             }
-            brush_->SetColor(ToD2D(cfg.fpsColor, 0.25f));
-            target_->DrawGeometry(lineGeo, brush_, 5.0f);
+            brush_->SetColor(ToD2D(cfg.fpsColor, 0.22f));
+            target_->DrawGeometry(lineGeo, brush_, 5.5f, roundStroke_);
             brush_->SetColor(ToD2D(cfg.fpsColor));
-            target_->DrawGeometry(lineGeo, brush_, 2.3f);
+            target_->DrawGeometry(lineGeo, brush_, isClassic ? 2.3f : 2.8f, roundStroke_);
             lineGeo->Release();
         }
 
-        // Leuchtender Live-Punkt am aktuellen Messwert
+        // Weisser Live-Punkt mit farbigem Rand
         D2D1_POINT_2F lastPt = pts.back();
-        brush_->SetColor(ToD2D(cfg.fpsColor, 0.32f));
-        target_->FillEllipse(D2D1::Ellipse(lastPt, 7.5f, 7.5f), brush_);
+        brush_->SetColor(ToD2D(cfg.fpsColor, 0.30f));
+        target_->FillEllipse(D2D1::Ellipse(lastPt, 8.0f, 8.0f), brush_);
+        brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+        target_->FillEllipse(D2D1::Ellipse(lastPt, 4.5f, 4.5f), brush_);
         brush_->SetColor(ToD2D(cfg.fpsColor));
-        target_->FillEllipse(D2D1::Ellipse(lastPt, 4.0f, 4.0f), brush_);
-        brush_->SetColor(D2D1::ColorF(0.02f, 0.024f, 0.031f, 1.0f));
-        target_->DrawEllipse(D2D1::Ellipse(lastPt, 4.0f, 4.0f), brush_, 1.2f);
+        target_->DrawEllipse(D2D1::Ellipse(lastPt, 4.5f, 4.5f), brush_, 2.0f);
     }
 
-    // Gestrichelte MAX (High) Referenzlinie + Label
+    // Gestrichelte MAX (High) Referenzlinie
     if (fpsHigh > 0.5f) {
         float yHigh = plot.bottom - (std::clamp(fpsHigh, 0.0f, safeMax) / safeMax) * (h - 2.0f) - 1.0f;
-        brush_->SetColor(D2D1::ColorF(0.204f, 0.827f, 0.600f, 0.65f));
-        target_->DrawLine(D2D1::Point2F(plot.left, yHigh), D2D1::Point2F(plot.right, yHigh), brush_, 1.2f, dashStroke_);
+        brush_->SetColor(ToD2D(cfg.barGood, 0.55f));
+        target_->DrawLine(D2D1::Point2F(plot.left, yHigh), D2D1::Point2F(plot.right, yHigh), brush_, 1.0f, dashStroke_);
         wchar_t hBuf[24] = {};
         swprintf_s(hBuf, L"MAX %d", static_cast<int>(std::round(fpsHigh)));
-        DrawTextStr(hBuf, D2D1::RectF(plot.right - 90.0f, std::max(rect.top, yHigh - 16.0f), plot.right - 4.0f, yHigh), fmtTinyRight_, {0.204f, 0.827f, 0.600f});
+        DrawTextStr(hBuf, D2D1::RectF(plot.right - 90.0f, std::max(rect.top, yHigh - 16.0f), plot.right - 4.0f, yHigh), fmtTinyRight_, cfg.barGood);
     }
 
-    // Gepunktete AVG Referenzlinie + Label
+    // Gepunktete AVG Referenzlinie
     if (fpsAvg > 0.5f) {
         float yAvg = plot.bottom - (std::clamp(fpsAvg, 0.0f, safeMax) / safeMax) * (h - 2.0f) - 1.0f;
-        brush_->SetColor(D2D1::ColorF(0.75f, 0.78f, 0.82f, 0.55f));
-        target_->DrawLine(D2D1::Point2F(plot.left, yAvg), D2D1::Point2F(plot.right, yAvg), brush_, 1.2f, dotStroke_);
+        brush_->SetColor(ToD2D(cfg.textMuted, 0.45f));
+        target_->DrawLine(D2D1::Point2F(plot.left, yAvg), D2D1::Point2F(plot.right, yAvg), brush_, 1.0f, dotStroke_);
         wchar_t aBuf[24] = {};
         swprintf_s(aBuf, L"AVG %d", static_cast<int>(std::round(fpsAvg)));
-        DrawTextStr(aBuf, D2D1::RectF(plot.right - 90.0f, yAvg + 1.0f, plot.right - 4.0f, std::min(rect.bottom, yAvg + 17.0f)), fmtTinyRight_, {0.82f, 0.84f, 0.86f});
+        DrawTextStr(aBuf, D2D1::RectF(plot.right - 90.0f, yAvg + 1.0f, plot.right - 4.0f, std::min(rect.bottom, yAvg + 17.0f)), fmtTinyRight_, cfg.textMuted);
     }
 
-    brush_->SetColor(D2D1::ColorF(0.35f, 0.39f, 0.44f, 1.0f));
-    target_->DrawRoundedRectangle(rr, brush_, 1.0f);
+    if (isClassic) {
+        brush_->SetColor(ToD2D(cfg.cardBorder));
+        target_->DrawRoundedRectangle(rr, brush_, 1.0f);
+    }
 }
 
 void SensorRenderer::DrawNetSparkline(const D2D1_RECT_F& rect, const std::vector<float>& down, const std::vector<float>& up, const MonitorConfig& cfg) {
-    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.035f));
-    target_->FillRectangle(rect, brush_);
-    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f));
-    target_->DrawRectangle(rect, brush_, 1.0f);
+    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, 12.0f, 12.0f);
+    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.025f));
+    target_->FillRoundedRectangle(rr, brush_);
+
     float midY = (rect.top + rect.bottom) * 0.5f;
     brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.07f));
-    target_->DrawLine(D2D1::Point2F(rect.left, midY), D2D1::Point2F(rect.right, midY), brush_, 1.0f);
+    target_->DrawLine(D2D1::Point2F(rect.left + 4.0f, midY), D2D1::Point2F(rect.right - 4.0f, midY), brush_, 1.0f, dashStroke_);
 
     float maxV = 1.0f;
     for (float v : down) maxV = std::max(maxV, v);
     for (float v : up) maxV = std::max(maxV, v);
-    maxV *= 1.15f;
+    maxV *= 1.18f;
 
-    auto drawSeries = [&](const std::vector<float>& s, const ColorRGB& c) {
+    float w = std::max(10.0f, rect.right - rect.left);
+    float h = std::max(10.0f, rect.bottom - rect.top);
+
+    auto drawSeries = [&](const std::vector<float>& s, const ColorRGB& c, float fillAlpha, float strokeW) {
         if (s.size() < 2) return;
-        brush_->SetColor(ToD2D(c));
-        float w = rect.right - rect.left;
-        float h = rect.bottom - rect.top;
-        for (size_t i = 1; i < s.size(); ++i) {
-            float x0 = rect.left + (w * (i - 1)) / (s.size() - 1);
-            float x1 = rect.left + (w * i) / (s.size() - 1);
-            float y0 = rect.bottom - (s[i - 1] / maxV) * (h - 6.0f) - 3.0f;
-            float y1 = rect.bottom - (s[i] / maxV) * (h - 6.0f) - 3.0f;
-            target_->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), brush_, 1.9f);
+        std::vector<D2D1_POINT_2F> pts;
+        pts.reserve(s.size());
+        for (size_t i = 0; i < s.size(); ++i) {
+            float x = rect.left + (w * static_cast<float>(i)) / static_cast<float>(s.size() - 1);
+            float y = rect.bottom - (std::clamp(s[i], 0.0f, maxV) / maxV) * (h - 10.0f) - 5.0f;
+            pts.push_back(D2D1::Point2F(x, y));
+        }
+
+        auto addSmooth = [&](ID2D1GeometrySink* sink) {
+            for (size_t i = 0; i + 1 < pts.size(); ++i) {
+                float mx = (pts[i].x + pts[i + 1].x) * 0.5f;
+                sink->AddBezier(D2D1::BezierSegment(
+                    D2D1::Point2F(mx, pts[i].y),
+                    D2D1::Point2F(mx, pts[i + 1].y),
+                    pts[i + 1]
+                ));
+            }
+        };
+
+        ID2D1PathGeometry* fillGeo = nullptr;
+        if (SUCCEEDED(factory_->CreatePathGeometry(&fillGeo))) {
+            ID2D1GeometrySink* sink = nullptr;
+            if (SUCCEEDED(fillGeo->Open(&sink))) {
+                sink->BeginFigure(D2D1::Point2F(pts.front().x, rect.bottom - 2.0f), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddLine(pts.front());
+                addSmooth(sink);
+                sink->AddLine(D2D1::Point2F(pts.back().x, rect.bottom - 2.0f));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                sink->Release();
+            }
+            D2D1_GRADIENT_STOP gs[2] = {
+                { 0.0f, ToD2D(c, fillAlpha) },
+                { 1.0f, ToD2D(c, 0.0f) }
+            };
+            ID2D1GradientStopCollection* sc = nullptr;
+            if (SUCCEEDED(target_->CreateGradientStopCollection(gs, 2, &sc))) {
+                ID2D1LinearGradientBrush* lgb = nullptr;
+                if (SUCCEEDED(target_->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, rect.top), D2D1::Point2F(0, rect.bottom)),
+                        sc, &lgb))) {
+                    target_->FillGeometry(fillGeo, lgb);
+                    lgb->Release();
+                }
+                sc->Release();
+            }
+            fillGeo->Release();
+        }
+
+        ID2D1PathGeometry* lineGeo = nullptr;
+        if (SUCCEEDED(factory_->CreatePathGeometry(&lineGeo))) {
+            ID2D1GeometrySink* sink = nullptr;
+            if (SUCCEEDED(lineGeo->Open(&sink))) {
+                sink->BeginFigure(pts.front(), D2D1_FIGURE_BEGIN_HOLLOW);
+                addSmooth(sink);
+                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                sink->Close();
+                sink->Release();
+            }
+            brush_->SetColor(ToD2D(c, fillAlpha < 0.25f ? 0.90f : 1.0f));
+            target_->DrawGeometry(lineGeo, brush_, strokeW, roundStroke_);
+            lineGeo->Release();
         }
     };
-    drawSeries(down, cfg.netDown);
-    drawSeries(up, cfg.netUp);
+
+    drawSeries(down, cfg.netDown, 0.34f, 2.4f);
+    drawSeries(up, cfg.netUp, 0.22f, 1.8f);
 }
 
 void SensorRenderer::DrawTempSparkline(const D2D1_RECT_F& rect, const std::vector<float>& history, const ColorRGB& color) {
     if (history.size() < 2) return;
-    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, 3.0f, 3.0f);
-    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.03f));
-    target_->FillRoundedRectangle(rr, brush_);
-    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f));
-    target_->DrawRoundedRectangle(rr, brush_, 1.0f);
 
     float minV = history[0];
     float maxV = history[0];
@@ -3165,38 +3531,80 @@ void SensorRenderer::DrawTempSparkline(const D2D1_RECT_F& rect, const std::vecto
         maxV = std::max(maxV, v);
     }
     minV = std::max(20.0f, minV - 5.0f);
-    maxV = std::max(minV + 15.0f, maxV + 4.0f);
-    const float w = rect.right - rect.left;
-    const float h = rect.bottom - rect.top;
+    maxV = std::max(minV + 14.0f, maxV + 4.0f);
+    const float w = std::max(10.0f, rect.right - rect.left);
+    const float h = std::max(8.0f, rect.bottom - rect.top);
 
-    ID2D1PathGeometry* geo = nullptr;
-    if (SUCCEEDED(factory_->CreatePathGeometry(&geo))) {
+    std::vector<D2D1_POINT_2F> pts;
+    pts.reserve(history.size());
+    for (size_t i = 0; i < history.size(); ++i) {
+        float x = rect.left + (w * static_cast<float>(i)) / static_cast<float>(history.size() - 1);
+        float y = rect.bottom - ((history[i] - minV) / (maxV - minV)) * (h - 6.0f) - 3.0f;
+        pts.push_back(D2D1::Point2F(x, y));
+    }
+
+    auto addSmooth = [&](ID2D1GeometrySink* sink) {
+        for (size_t i = 0; i + 1 < pts.size(); ++i) {
+            float mx = (pts[i].x + pts[i + 1].x) * 0.5f;
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(mx, pts[i].y),
+                D2D1::Point2F(mx, pts[i + 1].y),
+                pts[i + 1]
+            ));
+        }
+    };
+
+    ID2D1PathGeometry* fillGeo = nullptr;
+    if (SUCCEEDED(factory_->CreatePathGeometry(&fillGeo))) {
         ID2D1GeometrySink* sink = nullptr;
-        if (SUCCEEDED(geo->Open(&sink))) {
-            sink->BeginFigure(D2D1::Point2F(rect.left, rect.bottom), D2D1_FIGURE_BEGIN_FILLED);
-            for (size_t i = 0; i < history.size(); ++i) {
-                float x = rect.left + (w * static_cast<float>(i)) / static_cast<float>(history.size() - 1);
-                float y = rect.bottom - ((history[i] - minV) / (maxV - minV)) * (h - 6.0f) - 3.0f;
-                sink->AddLine(D2D1::Point2F(x, y));
-            }
-            sink->AddLine(D2D1::Point2F(rect.right, rect.bottom));
+        if (SUCCEEDED(fillGeo->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(pts.front().x, rect.bottom), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(pts.front());
+            addSmooth(sink);
+            sink->AddLine(D2D1::Point2F(pts.back().x, rect.bottom));
             sink->EndFigure(D2D1_FIGURE_END_CLOSED);
             sink->Close();
             sink->Release();
-            brush_->SetColor(ToD2D(color, 0.18f));
-            target_->FillGeometry(geo, brush_);
         }
-        geo->Release();
+        D2D1_GRADIENT_STOP gs[2] = {
+            { 0.0f, ToD2D(color, 0.32f) },
+            { 1.0f, ToD2D(color, 0.0f) }
+        };
+        ID2D1GradientStopCollection* sc = nullptr;
+        if (SUCCEEDED(target_->CreateGradientStopCollection(gs, 2, &sc))) {
+            ID2D1LinearGradientBrush* lgb = nullptr;
+            if (SUCCEEDED(target_->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, rect.top), D2D1::Point2F(0, rect.bottom)),
+                    sc, &lgb))) {
+                target_->FillGeometry(fillGeo, lgb);
+                lgb->Release();
+            }
+            sc->Release();
+        }
+        fillGeo->Release();
     }
 
-    brush_->SetColor(ToD2D(color, 0.95f));
-    for (size_t i = 1; i < history.size(); ++i) {
-        float x0 = rect.left + (w * static_cast<float>(i - 1)) / static_cast<float>(history.size() - 1);
-        float x1 = rect.left + (w * static_cast<float>(i)) / static_cast<float>(history.size() - 1);
-        float y0 = rect.bottom - ((history[i - 1] - minV) / (maxV - minV)) * (h - 6.0f) - 3.0f;
-        float y1 = rect.bottom - ((history[i] - minV) / (maxV - minV)) * (h - 6.0f) - 3.0f;
-        target_->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), brush_, 1.8f);
+    ID2D1PathGeometry* lineGeo = nullptr;
+    if (SUCCEEDED(factory_->CreatePathGeometry(&lineGeo))) {
+        ID2D1GeometrySink* sink = nullptr;
+        if (SUCCEEDED(lineGeo->Open(&sink))) {
+            sink->BeginFigure(pts.front(), D2D1_FIGURE_BEGIN_HOLLOW);
+            addSmooth(sink);
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            sink->Close();
+            sink->Release();
+        }
+        brush_->SetColor(ToD2D(color, 0.95f));
+        target_->DrawGeometry(lineGeo, brush_, 2.0f, roundStroke_);
+        lineGeo->Release();
     }
+
+    // Weisser Endpoint-Dot mit farbigem Rand
+    D2D1_POINT_2F lastPt = pts.back();
+    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+    target_->FillEllipse(D2D1::Ellipse(lastPt, 3.0f, 3.0f), brush_);
+    brush_->SetColor(ToD2D(color));
+    target_->DrawEllipse(D2D1::Ellipse(lastPt, 3.0f, 3.0f), brush_, 1.6f);
 }
 
 void SensorRenderer::RenderMiniOverlay(const MonitorConfig& cfg, const TelemetrySnapshot& data) {
@@ -3320,78 +3728,108 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         target_ = cacheRT_;
         cacheRT_->BeginDraw();
         cacheRT_->SetTransform(D2D1::Matrix3x2F::Identity());
-        cacheRT_->Clear(ToD2D(cfg.background));
+        DrawAmbientBackdrop(cfg);
 
     const float pad = 28.0f * cfg.paddingScale;
-    const float gap = 28.0f * cfg.paddingScale;
+    const float gap = 24.0f * cfg.paddingScale;
     const bool isEnhanced = (cfg.layoutMode == "enhanced");
+    const bool isModern = (cfg.designStyle != "classic");
+    const bool isApex = (cfg.designStyle == "apex");
+    const bool isGlass = (cfg.designStyle == "glass");
     const int topCount = (cfg.showClockCard ? 1 : 0) + (cfg.showFpsCard ? 1 : 0);
     const int midCount = (cfg.showCpuCard ? 1 : 0) + (cfg.showGpuCard ? 1 : 0);
     const int botCount = (cfg.showRamCard ? 1 : 0) + (cfg.showNetworkCard ? 1 : 0) + (cfg.showStorageCard ? 1 : 0);
 
-    const float topH = (topCount > 0) ? 188.0f : 0.0f;
-    const float botH = (botCount > 0) ? ((midCount == 0) ? (BASE_H - pad * 2.0f - (topCount > 0 ? topH + gap : 0.0f)) : 254.0f) : 0.0f;
+    const float topH = (topCount > 0) ? 190.0f : 0.0f;
+    const float botH = (botCount > 0) ? ((midCount == 0) ? (BASE_H - pad * 2.0f - (topCount > 0 ? topH + gap : 0.0f)) : 256.0f) : 0.0f;
     const float midTop = pad + (topCount > 0 ? (topH + gap) : 0.0f);
     const float midBot = BASE_H - pad - (botCount > 0 ? (botH + gap) : 0.0f);
     const float innerW = BASE_W - pad * 2.0f;
     wchar_t buf[128] = {};
     bool gearPlaced = false;
 
-    // 1. Oben: Uhrzeit/Mainboard + FPS/Graph (dynamische Breite!)
+    // 1. Oben: Uhrzeit/Mainboard (0.92fr) + FPS/Graph (1.08fr)
     if (topCount > 0) {
-        float topW = (innerW - gap * static_cast<float>(topCount - 1)) / static_cast<float>(topCount);
+        const float topAvail = innerW - gap * static_cast<float>(topCount - 1);
+        float clockW = (topCount == 2) ? (topAvail * (0.92f / 2.0f)) : topAvail;
+        float fpsW = (topCount == 2) ? (topAvail - clockW) : topAvail;
         float tx = pad;
 
         if (cfg.showClockCard) {
-            D2D1_RECT_F cTopL = D2D1::RectF(tx, pad, tx + topW, pad + topH);
-            tx += topW + gap;
+            D2D1_RECT_F cTopL = D2D1::RectF(tx, pad, tx + clockW, pad + topH);
+            tx += clockW + gap;
             DrawCard(cTopL, cfg);
-            DrawTextStr(data.timeStr, D2D1::RectF(cTopL.left + 32, cTopL.top + 16, cTopL.left + 380, cTopL.bottom - 16), fmtClock_, cfg.textPrimary);
-            if (cfg.showClockDate) {
-                DrawTextStr(data.dateStr, D2D1::RectF(cTopL.left + 390, cTopL.top + 28, cTopL.left + 625, cTopL.top + 82), fmtValue_, cfg.textPrimary);
-            }
-            if (cfg.showVolume) {
-                DrawTextStr(L"Volume", D2D1::RectF(cTopL.right - 250, cTopL.top + 28, cTopL.right - 120, cTopL.top + 82), fmtLabel_, cfg.textMuted);
-                swprintf_s(buf, L"%d%%", static_cast<int>(std::round(data.volumePct)));
-                DrawTextStr(buf, D2D1::RectF(cTopL.right - 125, cTopL.top + 28, cTopL.right - 34, cTopL.top + 82), fmtValueRight_, cfg.textPrimary);
-            }
-            if (cfg.showMotherboard) {
-                DrawTextStr(data.motherboardName, D2D1::RectF(cTopL.left + 390, cTopL.top + 98, cTopL.right - 128, cTopL.bottom - 26), fmtSmall_, cfg.textMuted);
-            }
-            if (cfg.showBoardTemp) {
-                swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.boardTempC)));
-                DrawTextStr(buf, D2D1::RectF(cTopL.right - 125, cTopL.top + 98, cTopL.right - 34, cTopL.bottom - 26), fmtValueRight_, cfg.textPrimary);
+
+            float clockRight = cTopL.left + (cfg.showSeconds ? 360.0f : 335.0f);
+            bool hasClockDetails = cfg.showClockDate || cfg.showVolume || cfg.showMotherboard || cfg.showBoardTemp;
+            if (!hasClockDetails) clockRight = cTopL.right - 36.0f;
+            DrawTextStr(data.timeStr, D2D1::RectF(cTopL.left + 36, cTopL.top + 16, clockRight, cTopL.bottom - 16), cfg.showSeconds ? fmtClockSec_ : fmtClock_, cfg.textPrimary);
+
+            if (hasClockDetails) {
+                float divX = clockRight + 22.0f;
+                float divTop = cTopL.top + topH * 0.16f;
+                float divBot = cTopL.bottom - topH * 0.16f;
+                brush_->SetColor(ToD2D(cfg.textPrimary, 0.08f));
+                target_->DrawLine(D2D1::Point2F(divX, divTop), D2D1::Point2F(divX, divBot), brush_, 1.0f);
+
+                float rx0 = divX + 28.0f;
+                float rx1 = cTopL.right - 36.0f;
+
+                if (cfg.showClockDate) {
+                    DrawTextStr(data.dateStr, D2D1::RectF(rx0, cTopL.top + 28, rx0 + 200.0f, cTopL.top + 74), fmtValue_, cfg.textPrimary);
+                }
+                if (cfg.showVolume) {
+                    DrawTextStr(L"Lautstärke", D2D1::RectF(rx1 - 196.0f, cTopL.top + 28, rx1 - 74.0f, cTopL.top + 74), fmtLabelSmall_, cfg.textMuted);
+                    swprintf_s(buf, L"%d%%", static_cast<int>(std::round(data.volumePct)));
+                    DrawTextStr(buf, D2D1::RectF(rx1 - 82.0f, cTopL.top + 28, rx1, cTopL.top + 74), fmtValueBoldRight_, cfg.textPrimary);
+                    if (isModern) {
+                        DrawProgressBar(D2D1::RectF(rx0, cTopL.top + 92.0f, rx1, cTopL.top + 98.0f), data.volumePct, cfg.gaugeAccent, cfg);
+                    }
+                }
+                if (cfg.showMotherboard) {
+                    DrawTextStr(data.motherboardName, D2D1::RectF(rx0, cTopL.bottom - 72, rx1 - 92.0f, cTopL.bottom - 26), fmtSmall_, cfg.textMuted);
+                }
+                if (cfg.showBoardTemp) {
+                    swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.boardTempC)));
+                    DrawTextStr(buf, D2D1::RectF(rx1 - 90.0f, cTopL.bottom - 72, rx1, cTopL.bottom - 26), fmtValueBoldRight_, cfg.textPrimary);
+                }
             }
         }
 
         if (cfg.showFpsCard) {
-            D2D1_RECT_F cTopR = D2D1::RectF(tx, pad, tx + topW, pad + topH);
+            D2D1_RECT_F cTopR = D2D1::RectF(tx, pad, tx + fpsW, pad + topH);
             DrawCard(cTopR, cfg);
+
             swprintf_s(buf, L"%d", static_cast<int>(std::round(data.fps)));
-            DrawTextStr(buf, D2D1::RectF(cTopR.left + 32, cTopR.top + 14, cTopR.left + 168, cTopR.top + 100), fmtFps_, cfg.fpsColor);
-            DrawTextStr(L"FPS", D2D1::RectF(cTopR.left + 168, cTopR.top + 18, cTopR.left + 335, cTopR.top + 100), fmtTitleLarge_, cfg.textMuted);
-            if (cfg.showMonitorHz) {
-                swprintf_s(buf, L"%d", data.monitorRefreshHz);
-                DrawTextStr(buf, D2D1::RectF(cTopR.left + 34, cTopR.top + 98, cTopR.left + 98, cTopR.top + 134), fmtSmall_, cfg.textPrimary);
-                DrawTextStr(L"Hz", D2D1::RectF(cTopR.left + 92, cTopR.top + 98, cTopR.left + 138, cTopR.top + 134), fmtSmall_, cfg.textMuted);
+            int fpsInt = static_cast<int>(std::round(data.fps));
+            float fpsNumW = (fpsInt >= 100) ? 148.0f : (fpsInt >= 10 ? 104.0f : 62.0f);
+            D2D1_RECT_F fpsRect = D2D1::RectF(cTopR.left + 36, cTopR.top + 18, cTopR.left + 36 + fpsNumW + 10.0f, cTopR.top + 104);
+            if (isApex || isGlass) {
+                DrawTextStr(buf, D2D1::RectF(fpsRect.left, fpsRect.top + 1.0f, fpsRect.right, fpsRect.bottom + 1.0f), fmtFps_, cfg.fpsColor, 0.22f);
             }
-            if (cfg.showVramTop) {
-                swprintf_s(buf, L"%d", static_cast<int>(std::round(data.gpuVramUsedMb)));
-                DrawTextStr(buf, D2D1::RectF(cTopR.left + 146, cTopR.top + 98, cTopR.left + 250, cTopR.top + 134), fmtSmallRight_, cfg.textPrimary);
-                DrawTextStr(L"MB", D2D1::RectF(cTopR.left + 256, cTopR.top + 98, cTopR.left + 308, cTopR.top + 134), fmtSmall_, cfg.textMuted);
+            DrawTextStr(buf, fpsRect, fmtFps_, cfg.fpsColor);
+            DrawTextStr(L"FPS", D2D1::RectF(cTopR.left + 36 + fpsNumW + 8.0f, cTopR.top + 42, cTopR.left + 320.0f, cTopR.top + 104), fmtFpsLabel_, cfg.textMuted);
+
+            if (cfg.showMonitorHz || cfg.showVramTop) {
+                swprintf_s(buf, L"%d Hz  ·  %d MB", data.monitorRefreshHz, static_cast<int>(std::round(data.gpuVramUsedMb)));
+                if (cfg.showMonitorHz && !cfg.showVramTop) swprintf_s(buf, L"%d Hz", data.monitorRefreshHz);
+                else if (!cfg.showMonitorHz && cfg.showVramTop) swprintf_s(buf, L"%d MB", static_cast<int>(std::round(data.gpuVramUsedMb)));
+                DrawTextStr(buf, D2D1::RectF(cTopR.left + 38, cTopR.top + 106, cTopR.left + 332, cTopR.top + 138), fmtSmall_, cfg.textPrimary);
             }
             if (data.fpsHigh > 0.5f || data.fpsAvg > 0.5f || data.fpsLow1 > 0.5f) {
                 swprintf_s(buf, L"MAX %d", static_cast<int>(std::round(data.fpsHigh)));
-                DrawTextStr(buf, D2D1::RectF(cTopR.left + 34, cTopR.top + 136, cTopR.left + 138, cTopR.bottom - 14), fmtTiny_, {0.204f, 0.827f, 0.600f});
+                DrawTextStr(buf, D2D1::RectF(cTopR.left + 38, cTopR.top + 140, cTopR.left + 130, cTopR.bottom - 18), fmtTiny_, cfg.barGood);
                 swprintf_s(buf, L"AVG %d", static_cast<int>(std::round(data.fpsAvg)));
-                DrawTextStr(buf, D2D1::RectF(cTopR.left + 134, cTopR.top + 136, cTopR.left + 236, cTopR.bottom - 14), fmtTiny_, cfg.textPrimary);
-                swprintf_s(buf, L"1%% %d", static_cast<int>(std::round(data.fpsLow1)));
-                DrawTextStr(buf, D2D1::RectF(cTopR.left + 232, cTopR.top + 136, cTopR.left + 332, cTopR.bottom - 14), fmtTiny_, {0.984f, 0.749f, 0.141f});
+                DrawTextStr(buf, D2D1::RectF(cTopR.left + 128, cTopR.top + 140, cTopR.left + 218, cTopR.bottom - 18), fmtTiny_, cfg.textPrimary);
+                if (data.fpsLow1 > 0.5f) {
+                    swprintf_s(buf, L"1%% %d", static_cast<int>(std::round(data.fpsLow1)));
+                    DrawTextStr(buf, D2D1::RectF(cTopR.left + 216, cTopR.top + 140, cTopR.left + 322, cTopR.bottom - 18), fmtTiny_, cfg.barWarn);
+                }
             }
             if (cfg.showFpsGraph) {
-                DrawFpsGraph(D2D1::RectF(cTopR.left + 348, cTopR.top + 20, cTopR.right - 98, cTopR.bottom - 20), data.fpsHistory, static_cast<float>(data.monitorRefreshHz), data.fpsHigh, data.fpsAvg, cfg);
+                DrawFpsGraph(D2D1::RectF(cTopR.left + 340, cTopR.top + 20, cTopR.right - 96, cTopR.bottom - 20), data.fpsHistory, static_cast<float>(data.monitorRefreshHz), data.fpsHigh, data.fpsAvg, cfg);
             }
-            gearRect_ = D2D1::RectF(cTopR.right - 78, cTopR.top + (topH - 54.0f) * 0.5f, cTopR.right - 24, cTopR.top + (topH + 54.0f) * 0.5f);
+            gearRect_ = D2D1::RectF(cTopR.right - 76, cTopR.top + (topH - 48.0f) * 0.5f, cTopR.right - 28, cTopR.top + (topH + 48.0f) * 0.5f);
             DrawGearButton(gearRect_, cfg);
             gearPlaced = true;
         }
@@ -3402,55 +3840,69 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         float midW = (innerW - gap * static_cast<float>(midCount - 1)) / static_cast<float>(midCount);
         float mx = pad;
         float midH = midBot - midTop;
-        float gaugeCy = midTop + std::min(312.0f, midH * 0.56f);
+        const float gaugeSize = 350.0f;
+        const float barH = isModern ? 16.0f : 24.0f;
 
         if (cfg.showCpuCard) {
             D2D1_RECT_F cCpu = D2D1::RectF(mx, midTop, mx + midW, midBot);
             mx += midW + gap;
             DrawCard(cCpu, cfg);
+
+            // Header
             float cpuTitleX = cCpu.left + 40.0f;
             if (cfg.showIcons) {
-                DrawCpuIcon(cCpu.left + 34.0f, cCpu.top + 24.0f, 54.0f, cfg.textPrimary);
-                cpuTitleX = cCpu.left + 104.0f;
+                DrawCpuIcon(cCpu.left + 38.0f, cCpu.top + 30.0f, 46.0f, isModern ? cfg.gaugeAccent : cfg.textPrimary);
+                cpuTitleX = cCpu.left + 98.0f;
             }
-            float cpuTitleRight = (isEnhanced && cfg.showPeakValues) ? (cCpu.right - 165.0f) : (cCpu.right - 36.0f);
-            DrawTextStr(data.cpuName, D2D1::RectF(cpuTitleX, cCpu.top + 22, cpuTitleRight, cCpu.top + 80), fmtTitle_, cfg.textMuted);
+            float cpuTitleRight = (isEnhanced && cfg.showPeakValues) ? (cCpu.right - 140.0f) : (cCpu.right - 40.0f);
+            DrawTextStr(data.cpuName, D2D1::RectF(cpuTitleX, cCpu.top + 24, cpuTitleRight, cCpu.top + 66), fmtTitle_, cfg.textPrimary);
+            swprintf_s(buf, L"Prozessor  ·  Max %d MHz", static_cast<int>(std::round(cfg.cpuMaxClockMhz)));
+            DrawTextStr(buf, D2D1::RectF(cpuTitleX, cCpu.top + 62, cpuTitleRight, cCpu.top + 88), fmtSubtitle_, cfg.textMuted);
             if (isEnhanced && cfg.showPeakValues) {
-                swprintf_s(buf, L"Max %d°C", static_cast<int>(std::round(data.cpuPeakTempC)));
-                DrawTextStr(buf, D2D1::RectF(cCpu.right - 160, cCpu.top + 26, cCpu.right - 36, cCpu.top + 76), fmtSmallRight_, cfg.textMuted);
+                DrawTextStr(L"Peak", D2D1::RectF(cCpu.right - 135, cCpu.top + 26, cCpu.right - 40, cCpu.top + 48), fmtTinyRight_, cfg.textMuted);
+                swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.cpuPeakTempC)));
+                DrawTextStr(buf, D2D1::RectF(cCpu.right - 135, cCpu.top + 46, cCpu.right - 40, cCpu.top + 84), fmtValueBoldRight_, GetSemanticColor(cfg, data.cpuPeakTempC, cfg.tempWarnC, cfg.tempCritC));
             }
+            brush_->SetColor(ToD2D(cfg.textPrimary, 0.07f));
+            target_->DrawLine(D2D1::Point2F(cCpu.left + 40.0f, cCpu.top + 100.0f), D2D1::Point2F(cCpu.right - 40.0f, cCpu.top + 100.0f), brush_, 1.0f);
+
             bool hasCpuBars = cfg.showCpuTemp || cfg.showCpuClock || cfg.showCpuFan;
-            float cpuCx = hasCpuBars ? (cCpu.left + 205.0f) : ((cCpu.left + cCpu.right) * 0.5f);
-            DrawCircularGauge(cpuCx, gaugeCy, 146.0f, data.cpuLoad, data.cpuPowerW, cfg.showCpuPower, cfg);
+            float cpuCx = hasCpuBars ? (cCpu.left + 215.0f) : ((cCpu.left + cCpu.right) * 0.5f);
+            float cpuCy = cCpu.top + 100.0f + (midH - 118.0f) * 0.5f;
+            DrawCircularGauge(cpuCx, cpuCy, gaugeSize, data.cpuLoad, data.cpuPowerW, cfg.showCpuPower, L"CPU LOAD", cfg.gaugeAccent, cfg);
 
             if (hasCpuBars) {
-                float bx0 = cCpu.left + 410.0f;
+                float bx0 = cCpu.left + 426.0f;
                 float bx1 = cCpu.right - 40.0f;
-                float rowY = cCpu.top + 150.0f;
+                int count = (cfg.showCpuTemp ? 1 : 0) + (cfg.showCpuClock ? 1 : 0) + (cfg.showCpuFan ? 1 : 0);
+                float spacing = 108.0f;
+                float blockH = static_cast<float>(count - 1) * spacing + 66.0f;
+                float rowY = cCpu.top + 104.0f + (midH - 124.0f - blockH) * 0.5f;
+
                 if (cfg.showCpuTemp) {
                     ColorRGB cTempCol = GetSemanticColor(cfg, data.cpuTempC, cfg.tempWarnC, cfg.tempCritC);
-                    DrawProgressBar(D2D1::RectF(bx0, rowY, bx1, rowY + 26), data.cpuTempC, cTempCol, cfg);
-                    DrawTextStr(L"CPU", D2D1::RectF(bx0, rowY + 34, bx0 + 115, rowY + 80), fmtLabel_, cfg.textMuted);
-                    if (cfg.showTempSparkline && (bx1 - bx0) > 320.0f) {
-                        DrawTempSparkline(D2D1::RectF(bx0 + 118, rowY + 40, bx1 - 122, rowY + 74), data.cpuTempHistory, cTempCol);
+                    DrawTextStr(L"Temperatur", D2D1::RectF(bx0, rowY, bx0 + 180, rowY + 38), fmtLabel_, cfg.textMuted);
+                    if (cfg.showTempSparkline && (bx1 - bx0) > 310.0f) {
+                        DrawTempSparkline(D2D1::RectF(bx1 - 242, rowY + 5, bx1 - 106, rowY + 33), data.cpuTempHistory, cTempCol);
                     }
                     swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.cpuTempC)));
-                    DrawTextStr(buf, D2D1::RectF(bx1 - 118, rowY + 34, bx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
-                    rowY += 116.0f;
+                    DrawTextStr(buf, D2D1::RectF(bx1 - 102, rowY, bx1, rowY + 38), fmtValueBoldRight_, cfg.textPrimary);
+                    DrawProgressBar(D2D1::RectF(bx0, rowY + 46, bx1, rowY + 46 + barH), data.cpuTempC, cTempCol, cfg);
+                    rowY += spacing;
                 }
                 if (cfg.showCpuClock) {
                     float cpuClkMax = cfg.cpuMaxClockMhz > 100.0f ? cfg.cpuMaxClockMhz : std::max(5200.0f, data.cpuClockMhz);
-                    DrawProgressBar(D2D1::RectF(bx0, rowY, bx1, rowY + 26), (data.cpuClockMhz / cpuClkMax) * 100.0f, cfg.barGood, cfg);
-                    DrawTextStr(L"Clock", D2D1::RectF(bx0, rowY + 34, bx0 + 180, rowY + 80), fmtLabel_, cfg.textMuted);
+                    DrawTextStr(L"Taktfrequenz", D2D1::RectF(bx0, rowY, bx0 + 190, rowY + 38), fmtLabel_, cfg.textMuted);
                     swprintf_s(buf, L"%d MHz", static_cast<int>(std::round(data.cpuClockMhz)));
-                    DrawTextStr(buf, D2D1::RectF(bx0 + 180, rowY + 34, bx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
-                    rowY += 116.0f;
+                    DrawTextStr(buf, D2D1::RectF(bx0 + 190, rowY, bx1, rowY + 38), fmtValueBoldRight_, cfg.textPrimary);
+                    DrawProgressBar(D2D1::RectF(bx0, rowY + 46, bx1, rowY + 46 + barH), (data.cpuClockMhz / cpuClkMax) * 100.0f, isModern ? cfg.gaugeAccent : cfg.barGood, cfg);
+                    rowY += spacing;
                 }
                 if (cfg.showCpuFan) {
-                    DrawProgressBar(D2D1::RectF(bx0, rowY, bx1, rowY + 26), (data.cpuFanRpm / std::max(1.0f, cfg.cpuMaxFanRpm)) * 100.0f, GetSemanticColor(cfg, data.cpuFanRpm, cfg.fanWarnRpm, cfg.fanCritRpm), cfg);
-                    DrawTextStr(L"Fan", D2D1::RectF(bx0, rowY + 34, bx0 + 180, rowY + 80), fmtLabel_, cfg.textMuted);
+                    DrawTextStr(L"Lüfter", D2D1::RectF(bx0, rowY, bx0 + 180, rowY + 38), fmtLabel_, cfg.textMuted);
                     swprintf_s(buf, L"%d RPM", static_cast<int>(std::round(data.cpuFanRpm)));
-                    DrawTextStr(buf, D2D1::RectF(bx0 + 180, rowY + 34, bx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
+                    DrawTextStr(buf, D2D1::RectF(bx0 + 180, rowY, bx1, rowY + 38), fmtValueBoldRight_, cfg.textPrimary);
+                    DrawProgressBar(D2D1::RectF(bx0, rowY + 46, bx1, rowY + 46 + barH), (data.cpuFanRpm / std::max(1.0f, cfg.cpuMaxFanRpm)) * 100.0f, GetSemanticColor(cfg, data.cpuFanRpm, cfg.fanWarnRpm, cfg.fanCritRpm), cfg);
                 }
             }
         }
@@ -3458,131 +3910,175 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         if (cfg.showGpuCard) {
             D2D1_RECT_F cGpu = D2D1::RectF(mx, midTop, mx + midW, midBot);
             DrawCard(cGpu, cfg);
+
+            // Header
             float gpuTitleX = cGpu.left + 40.0f;
             if (cfg.showIcons) {
-                DrawGpuIcon(cGpu.left + 32.0f, cGpu.top + 22.0f, 58.0f, cfg.textPrimary);
-                gpuTitleX = cGpu.left + 106.0f;
+                DrawGpuIcon(cGpu.left + 36.0f, cGpu.top + 28.0f, 50.0f, isModern ? cfg.fpsColor : cfg.textPrimary);
+                gpuTitleX = cGpu.left + 100.0f;
             }
-            float gpuTitleRight = (isEnhanced && cfg.showPeakValues) ? (cGpu.right - 195.0f) : (cGpu.right - 36.0f);
-            DrawTextStr(data.gpuName, D2D1::RectF(gpuTitleX, cGpu.top + 22, gpuTitleRight, cGpu.top + 80), fmtTitle_, cfg.textMuted);
+            float gpuTitleRight = (isEnhanced && cfg.showPeakValues) ? (cGpu.right - 140.0f) : (cGpu.right - 40.0f);
+            DrawTextStr(data.gpuName, D2D1::RectF(gpuTitleX, cGpu.top + 24, gpuTitleRight, cGpu.top + 66), fmtTitle_, cfg.textPrimary);
+            swprintf_s(buf, L"Grafikkarte  ·  %.0f GB VRAM", data.gpuVramTotalMb / 1024.0f);
+            DrawTextStr(buf, D2D1::RectF(gpuTitleX, cGpu.top + 62, gpuTitleRight, cGpu.top + 88), fmtSubtitle_, cfg.textMuted);
             if (isEnhanced && cfg.showPeakValues) {
-                swprintf_s(buf, L"Hotspot %d°C", static_cast<int>(std::round(data.gpuHotspotC)));
-                DrawTextStr(buf, D2D1::RectF(cGpu.right - 190, cGpu.top + 26, cGpu.right - 36, cGpu.top + 76), fmtSmallRight_, cfg.textMuted);
+                DrawTextStr(L"Hotspot", D2D1::RectF(cGpu.right - 135, cGpu.top + 26, cGpu.right - 40, cGpu.top + 48), fmtTinyRight_, cfg.textMuted);
+                swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.gpuHotspotC)));
+                DrawTextStr(buf, D2D1::RectF(cGpu.right - 135, cGpu.top + 46, cGpu.right - 40, cGpu.top + 84), fmtValueBoldRight_, GetSemanticColor(cfg, data.gpuHotspotC, cfg.tempWarnC + 10.0f, cfg.tempCritC + 12.0f));
             }
+            brush_->SetColor(ToD2D(cfg.textPrimary, 0.07f));
+            target_->DrawLine(D2D1::Point2F(cGpu.left + 40.0f, cGpu.top + 100.0f), D2D1::Point2F(cGpu.right - 40.0f, cGpu.top + 100.0f), brush_, 1.0f);
+
+            const float gpuBottomPad = (isEnhanced && cfg.showVramBar) ? 62.0f : 20.0f;
             bool hasGpuBars = cfg.showGpuTemp || cfg.showGpuClock || cfg.showGpuFan;
-            float gpuCx = hasGpuBars ? (cGpu.left + 205.0f) : ((cGpu.left + cGpu.right) * 0.5f);
-            DrawCircularGauge(gpuCx, gaugeCy, 146.0f, data.gpuLoad, data.gpuPowerW, cfg.showGpuPower, cfg);
+            float gpuCx = hasGpuBars ? (cGpu.left + 215.0f) : ((cGpu.left + cGpu.right) * 0.5f);
+            float gpuCy = cGpu.top + 100.0f + (midH - 100.0f - gpuBottomPad) * 0.5f;
+            DrawCircularGauge(gpuCx, gpuCy, gaugeSize, data.gpuLoad, data.gpuPowerW, cfg.showGpuPower, L"GPU LOAD", isModern ? cfg.fpsColor : cfg.gaugeAccent, cfg);
 
             if (hasGpuBars) {
-                float gx0 = cGpu.left + 410.0f;
+                float gx0 = cGpu.left + 426.0f;
                 float gx1 = cGpu.right - 40.0f;
-                float rowY = cGpu.top + 150.0f;
+                int count = (cfg.showGpuTemp ? 1 : 0) + (cfg.showGpuClock ? 1 : 0) + (cfg.showGpuFan ? 1 : 0);
+                float spacing = 100.0f;
+                float blockH = static_cast<float>(count - 1) * spacing + 66.0f;
+                float rowY = cGpu.top + 104.0f + (midH - 104.0f - gpuBottomPad - blockH) * 0.5f;
+
                 if (cfg.showGpuTemp) {
                     ColorRGB gTempCol = GetSemanticColor(cfg, data.gpuTempC, cfg.tempWarnC, cfg.tempCritC);
-                    DrawProgressBar(D2D1::RectF(gx0, rowY, gx1, rowY + 26), data.gpuTempC, gTempCol, cfg);
-                    DrawTextStr(L"Temperature", D2D1::RectF(gx0, rowY + 34, gx0 + 195, rowY + 80), fmtLabel_, cfg.textMuted);
-                    if (cfg.showTempSparkline && (gx1 - gx0) > 360.0f) {
-                        DrawTempSparkline(D2D1::RectF(gx0 + 198, rowY + 40, gx1 - 122, rowY + 74), data.gpuTempHistory, gTempCol);
+                    DrawTextStr(L"Temperatur", D2D1::RectF(gx0, rowY, gx0 + 180, rowY + 38), fmtLabel_, cfg.textMuted);
+                    if (cfg.showTempSparkline && (gx1 - gx0) > 310.0f) {
+                        DrawTempSparkline(D2D1::RectF(gx1 - 242, rowY + 5, gx1 - 106, rowY + 33), data.gpuTempHistory, gTempCol);
                     }
                     swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.gpuTempC)));
-                    DrawTextStr(buf, D2D1::RectF(gx1 - 118, rowY + 34, gx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
-                    rowY += 116.0f;
+                    DrawTextStr(buf, D2D1::RectF(gx1 - 102, rowY, gx1, rowY + 38), fmtValueBoldRight_, cfg.textPrimary);
+                    DrawProgressBar(D2D1::RectF(gx0, rowY + 46, gx1, rowY + 46 + barH), data.gpuTempC, gTempCol, cfg);
+                    rowY += spacing;
                 }
                 if (cfg.showGpuClock) {
                     float gpuClkMax = cfg.gpuMaxClockMhz > 100.0f ? cfg.gpuMaxClockMhz : std::max(2600.0f, data.gpuClockMhz);
                     float gpuClkPct = (data.gpuClockMhz / gpuClkMax) * 100.0f;
-                    DrawProgressBar(D2D1::RectF(gx0, rowY, gx1, rowY + 26), gpuClkPct, GetSemanticColor(cfg, gpuClkPct, 50.0f, 92.0f), cfg);
-                    DrawTextStr(L"Clock", D2D1::RectF(gx0, rowY + 34, gx0 + 180, rowY + 80), fmtLabel_, cfg.textMuted);
+                    DrawTextStr(L"Taktfrequenz", D2D1::RectF(gx0, rowY, gx0 + 190, rowY + 38), fmtLabel_, cfg.textMuted);
                     swprintf_s(buf, L"%d MHz", static_cast<int>(std::round(data.gpuClockMhz)));
-                    DrawTextStr(buf, D2D1::RectF(gx0 + 180, rowY + 34, gx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
-                    rowY += 116.0f;
+                    DrawTextStr(buf, D2D1::RectF(gx0 + 190, rowY, gx1, rowY + 38), fmtValueBoldRight_, cfg.textPrimary);
+                    DrawProgressBar(D2D1::RectF(gx0, rowY + 46, gx1, rowY + 46 + barH), gpuClkPct, GetSemanticColor(cfg, gpuClkPct, 55.0f, 92.0f), cfg);
+                    rowY += spacing;
                 }
                 if (cfg.showGpuFan) {
                     float gpuFanBarPct = (data.gpuFanRpm > 0.0f)
                         ? (data.gpuFanRpm / std::max(1.0f, cfg.gpuMaxFanRpm)) * 100.0f
                         : data.gpuFanPct;
-                    DrawProgressBar(
-                        D2D1::RectF(gx0, rowY, gx1, rowY + 26),
-                        gpuFanBarPct,
-                        gpuFanBarPct > 0.5f ? GetSemanticColor(cfg, data.gpuFanRpm, cfg.fanWarnRpm, cfg.fanCritRpm) : cfg.gaugeTrack,
-                        cfg
-                    );
-                    DrawTextStr(L"Fan", D2D1::RectF(gx0, rowY + 34, gx0 + 96, rowY + 80), fmtLabel_, cfg.textMuted);
+                    DrawTextStr(L"Lüfter", D2D1::RectF(gx0, rowY, gx0 + 120, rowY + 38), fmtLabel_, cfg.textMuted);
                     if (data.gpuFanRpm > 0.5f) {
                         if (cfg.showGpuFanPct) {
                             int fp = static_cast<int>(std::round(data.gpuFanPct > 0.5f ? data.gpuFanPct : std::clamp((data.gpuFanRpm / std::max(1.0f, cfg.gpuMaxFanRpm)) * 100.0f, 0.0f, 100.0f)));
-                            swprintf_s(buf, L"%d RPM (%d%%)", static_cast<int>(std::round(data.gpuFanRpm)), fp);
+                            swprintf_s(buf, L"%d RPM · %d%%", static_cast<int>(std::round(data.gpuFanRpm)), fp);
                         } else {
                             swprintf_s(buf, L"%d RPM", static_cast<int>(std::round(data.gpuFanRpm)));
                         }
                     } else if (data.gpuFanPct > 0.5f) {
                         swprintf_s(buf, L"%d%%", static_cast<int>(std::round(data.gpuFanPct)));
-                    } else if (data.hasLiveTempSensor && data.gpuTempC > 0.0f && data.gpuTempC < 58.0f) {
-                        swprintf_s(buf, cfg.showGpuFanPct ? L"0 RPM (Zero-RPM)" : L"0 RPM (Stop)");
+                    } else if (data.hasLiveTempSensor && data.gpuTempC > 0.0f && data.gpuTempC < 56.0f) {
+                        swprintf_s(buf, cfg.showGpuFanPct ? L"Zero-RPM" : L"0 RPM");
                     } else {
                         swprintf_s(buf, L"0 RPM");
                     }
-                    DrawTextStr(buf, D2D1::RectF(gx0 + 90, rowY + 34, gx1, rowY + 80), fmtValueRight_, cfg.textPrimary);
+                    DrawTextStr(buf, D2D1::RectF(gx0 + 110, rowY, gx1, rowY + 38), fmtValueBoldRight_, cfg.textPrimary);
+                    DrawProgressBar(
+                        D2D1::RectF(gx0, rowY + 46, gx1, rowY + 46 + barH),
+                        gpuFanBarPct,
+                        gpuFanBarPct > 0.5f ? GetSemanticColor(cfg, data.gpuFanRpm, cfg.fanWarnRpm, cfg.fanCritRpm) : cfg.gaugeTrack,
+                        cfg
+                    );
                 }
             }
 
             if (isEnhanced && cfg.showVramBar) {
-                brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f));
-                target_->DrawLine(D2D1::Point2F(cGpu.left + 36, cGpu.bottom - 58), D2D1::Point2F(cGpu.right - 36, cGpu.bottom - 58), brush_, 1.0f);
-                DrawTextStr(L"VRAM", D2D1::RectF(cGpu.left + 40, cGpu.bottom - 48, cGpu.left + 125, cGpu.bottom - 14), fmtSmall_, cfg.textMuted);
+                brush_->SetColor(ToD2D(cfg.textPrimary, 0.08f));
+                target_->DrawLine(D2D1::Point2F(cGpu.left + 40, cGpu.bottom - 56), D2D1::Point2F(cGpu.right - 40, cGpu.bottom - 56), brush_, 1.0f);
+                DrawTextStr(L"VRAM", D2D1::RectF(cGpu.left + 40, cGpu.bottom - 48, cGpu.left + 116, cGpu.bottom - 14), fmtSmall_, cfg.textMuted);
                 float vramPct = (data.gpuVramUsedMb / std::max(1.0f, data.gpuVramTotalMb)) * 100.0f;
-                DrawProgressBar(D2D1::RectF(cGpu.left + 130, cGpu.bottom - 38, cGpu.right - 220, cGpu.bottom - 24), vramPct, cfg.gaugeAccent, cfg);
+                DrawProgressBar(D2D1::RectF(cGpu.left + 122, cGpu.bottom - 36, cGpu.right - 208, cGpu.bottom - 26), vramPct, cfg.gaugeAccent, cfg);
                 swprintf_s(buf, L"%.1f / %.0f GB", data.gpuVramUsedMb / 1024.0f, data.gpuVramTotalMb / 1024.0f);
-                DrawTextStr(buf, D2D1::RectF(cGpu.right - 210, cGpu.bottom - 48, cGpu.right - 40, cGpu.bottom - 14), fmtSmallRight_, cfg.textPrimary);
+                DrawTextStr(buf, D2D1::RectF(cGpu.right - 196, cGpu.bottom - 48, cGpu.right - 40, cGpu.bottom - 14), fmtSmallRight_, cfg.textPrimary);
             }
         }
     }
 
-    // 3. Unten: RAM + Network + Storage (dynamische Spaltenanzahl!)
+    // 3. Unten: RAM (0.88fr) + Netzwerk (1.02fr) + Speicher (1.10fr)
     if (botCount > 0) {
-        float botW = (innerW - gap * static_cast<float>(botCount - 1)) / static_cast<float>(botCount);
+        const float botAvail = innerW - gap * static_cast<float>(botCount - 1);
+        float ramW = (botCount == 3) ? (botAvail * (0.88f / 3.0f)) : (botAvail / static_cast<float>(botCount));
+        float netW = (botCount == 3) ? (botAvail * (1.02f / 3.0f)) : (botAvail / static_cast<float>(botCount));
+        float stoW = (botCount == 3) ? (botAvail - ramW - netW) : (botAvail / static_cast<float>(botCount));
         float bx = pad;
         float botTop = BASE_H - pad - botH;
         float botBottom = BASE_H - pad;
 
         if (cfg.showRamCard) {
-            D2D1_RECT_F cRam = D2D1::RectF(bx, botTop, bx + botW, botBottom);
-            bx += botW + gap;
+            D2D1_RECT_F cRam = D2D1::RectF(bx, botTop, bx + ramW, botBottom);
+            bx += ramW + gap;
             DrawCard(cRam, cfg);
-            float ramTitleX = cRam.left + 34.0f;
+            ColorRGB ramCol = GetSemanticColor(cfg, data.ramLoad, cfg.loadWarnPct, cfg.loadCritPct);
+
+            float ramTitleX = cRam.left + 32.0f;
             if (cfg.showIcons) {
-                DrawRamIcon(cRam.left + 32.0f, cRam.top + 20.0f, 52.0f, cfg.textPrimary);
-                ramTitleX = cRam.left + 98.0f;
+                DrawRamIcon(cRam.left + 30.0f, cRam.top + 22.0f, 42.0f, isModern ? ramCol : cfg.textPrimary);
+                ramTitleX = cRam.left + 86.0f;
             }
-            DrawTextStr(L"RAM", D2D1::RectF(ramTitleX, cRam.top + 18, ramTitleX + 125, cRam.top + 74), fmtTitleLarge_, cfg.textMuted);
+            DrawTextStr(L"Arbeitsspeicher", D2D1::RectF(ramTitleX, cRam.top + 18, cRam.right - 135, cRam.top + 66), fmtTitleLarge_, cfg.textPrimary);
             if (cfg.showRamSpec) {
-                DrawTextStr(data.ramSpec, D2D1::RectF(ramTitleX + 122, cRam.top + 24, cRam.right - 30, cRam.top + 72), fmtSmall_, cfg.textPrimary);
+                DrawTextStr(data.ramSpec, D2D1::RectF(cRam.right - 140, cRam.top + 22, cRam.right - 30, cRam.top + 64), fmtSmallRight_, cfg.textMuted);
             }
-            float ramMidY = (cRam.top + cRam.bottom) * 0.5f - 22.0f;
-            DrawTextStr(L"Load", D2D1::RectF(cRam.left + 36, ramMidY, cRam.left + 130, ramMidY + 54), fmtLabel_, cfg.textMuted);
-            DrawProgressBar(D2D1::RectF(cRam.left + 136, ramMidY + 11, cRam.right - 130, ramMidY + 43), data.ramLoad, GetSemanticColor(cfg, data.ramLoad, cfg.loadWarnPct, cfg.loadCritPct), cfg);
-            swprintf_s(buf, L"%d%%", static_cast<int>(std::round(data.ramLoad)));
-            DrawTextStr(buf, D2D1::RectF(cRam.right - 122, ramMidY, cRam.right - 34, ramMidY + 54), fmtValueRight_, cfg.textPrimary);
-            if (cfg.showRamUsedFree) {
-                swprintf_s(buf, L"Used %d MB", static_cast<int>(data.ramUsedMb));
-                DrawTextStr(buf, D2D1::RectF(cRam.left + 36, cRam.bottom - 58, cRam.left + 260, cRam.bottom - 18), fmtSmall_, cfg.textMuted);
-                swprintf_s(buf, L"Free %d MB", static_cast<int>(data.ramFreeMb));
-                DrawTextStr(buf, D2D1::RectF(cRam.right - 260, cRam.bottom - 58, cRam.right - 34, cRam.bottom - 18), fmtSmallRight_, cfg.textMuted);
+
+            if (isModern) {
+                float ringSize = 112.0f;
+                float ringCx = cRam.left + 32.0f + ringSize * 0.5f;
+                float ringCy = (cRam.top + 74.0f + cRam.bottom - 24.0f) * 0.5f;
+                DrawRamMiniRing(ringCx, ringCy, ringSize, data.ramLoad, ramCol, cfg);
+
+                float rx0 = cRam.left + 32.0f + ringSize + 24.0f;
+                float rx1 = cRam.right - 32.0f;
+                float midBarY = ringCy - (cfg.showRamUsedFree ? 28.0f : 8.0f);
+                DrawProgressBar(D2D1::RectF(rx0, midBarY, rx1, midBarY + 16.0f), data.ramLoad, ramCol, cfg);
+
+                if (cfg.showRamUsedFree) {
+                    float colMid = (rx0 + rx1) * 0.5f;
+                    DrawTextStr(L"Belegt", D2D1::RectF(rx0, midBarY + 28, colMid, midBarY + 48), fmtTiny_, cfg.textMuted);
+                    swprintf_s(buf, L"%.1f GB", data.ramUsedMb / 1024.0f);
+                    DrawTextStr(buf, D2D1::RectF(rx0, midBarY + 48, colMid, midBarY + 78), fmtSmallBold_, cfg.textPrimary);
+
+                    DrawTextStr(L"Frei", D2D1::RectF(colMid + 6, midBarY + 28, rx1, midBarY + 48), fmtTiny_, cfg.textMuted);
+                    swprintf_s(buf, L"%.1f GB", data.ramFreeMb / 1024.0f);
+                    DrawTextStr(buf, D2D1::RectF(colMid + 6, midBarY + 48, rx1, midBarY + 78), fmtSmallBold_, cfg.textPrimary);
+                }
+            } else {
+                float ramMidY = (cRam.top + cRam.bottom) * 0.5f - 22.0f;
+                DrawTextStr(L"Load", D2D1::RectF(cRam.left + 32, ramMidY, cRam.left + 110, ramMidY + 54), fmtLabel_, cfg.textMuted);
+                DrawProgressBar(D2D1::RectF(cRam.left + 116, ramMidY + 12, cRam.right - 122, ramMidY + 40), data.ramLoad, ramCol, cfg);
+                swprintf_s(buf, L"%d%%", static_cast<int>(std::round(data.ramLoad)));
+                DrawTextStr(buf, D2D1::RectF(cRam.right - 116, ramMidY, cRam.right - 32, ramMidY + 54), fmtValueBoldRight_, cfg.textPrimary);
+                if (cfg.showRamUsedFree) {
+                    swprintf_s(buf, L"Belegt %.1f GB", data.ramUsedMb / 1024.0f);
+                    DrawTextStr(buf, D2D1::RectF(cRam.left + 32, cRam.bottom - 56, cRam.left + 240, cRam.bottom - 18), fmtSmall_, cfg.textMuted);
+                    swprintf_s(buf, L"Frei %.1f GB", data.ramFreeMb / 1024.0f);
+                    DrawTextStr(buf, D2D1::RectF(cRam.right - 240, cRam.bottom - 56, cRam.right - 32, cRam.bottom - 18), fmtSmallRight_, cfg.textMuted);
+                }
             }
         }
 
         if (cfg.showNetworkCard) {
-            D2D1_RECT_F cNet = D2D1::RectF(bx, botTop, bx + botW, botBottom);
-            bx += botW + gap;
+            D2D1_RECT_F cNet = D2D1::RectF(bx, botTop, bx + netW, botBottom);
+            bx += netW + gap;
             DrawCard(cNet, cfg);
-            float netTitleX = cNet.left + 34.0f;
+
+            float netTitleX = cNet.left + 32.0f;
             if (cfg.showIcons) {
-                DrawWifiIcon(cNet.left + 30.0f, cNet.top + 18.0f, 54.0f, cfg.textPrimary);
-                netTitleX = cNet.left + 98.0f;
+                DrawWifiIcon(cNet.left + 30.0f, cNet.top + 22.0f, 42.0f, isModern ? cfg.netDown : cfg.textPrimary);
+                netTitleX = cNet.left + 86.0f;
             }
-            DrawTextStr(L"Network", D2D1::RectF(netTitleX, cNet.top + 14, cNet.right - 30, cNet.top + 66), fmtTitleLarge_, cfg.textMuted);
+            DrawTextStr(L"Netzwerk", D2D1::RectF(netTitleX, cNet.top + 18, netTitleX + 180, cNet.top + 66), fmtTitleLarge_, cfg.textPrimary);
             if (cfg.showNetIp) {
-                DrawTextStr(data.ipAddress, D2D1::RectF(netTitleX, cNet.top + 64, cNet.right - 30, cNet.top + 94), fmtSmall_, cfg.textPrimary);
+                DrawTextStr(data.ipAddress, D2D1::RectF(netTitleX + 150, cNet.top + 22, cNet.right - 30, cNet.top + 64), fmtSmallRight_, cfg.textMuted);
             }
 
             wchar_t downVal[32] = {}, upVal[32] = {};
@@ -3591,29 +4087,31 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
             FormatNetSpeed(data.netDownKbs, downVal, 32, downUnit);
             FormatNetSpeed(data.netUpKbs, upVal, 32, upUnit);
 
-            float netRightLimit = (isEnhanced && cfg.showNetSparkline) ? (cNet.right - 166.0f) : (cNet.right - 30.0f);
-            float netRowY = cNet.bottom - 130.0f;
+            float rowY = cNet.top + 90.0f;
             if (cfg.showNetDown) {
-                DrawTextStr(downVal, D2D1::RectF(cNet.left + 26, netRowY, cNet.left + 132, netRowY + 46), fmtValueRight_, cfg.textPrimary);
-                DrawTextStr(downUnit, D2D1::RectF(cNet.left + 142, netRowY, cNet.left + 236, netRowY + 46), fmtValueBold_, cfg.netDown);
-                DrawTextStr(L"Download", D2D1::RectF(cNet.left + 236, netRowY, netRightLimit, netRowY + 46), fmtLabel_, cfg.textMuted);
-                netRowY += 54.0f;
+                DrawTextStr(L"Download", D2D1::RectF(cNet.left + 32, rowY, cNet.left + 210, rowY + 18), fmtTiny_, cfg.textMuted);
+                DrawTextStr(downVal, D2D1::RectF(cNet.left + 32, rowY + 18, cNet.left + 132, rowY + 56), fmtValueBold_, cfg.textPrimary);
+                DrawTextStr(downUnit, D2D1::RectF(cNet.left + 130, rowY + 22, cNet.left + 214, rowY + 54), fmtSmallBold_, cfg.netDown);
+                rowY += 68.0f;
             }
             if (cfg.showNetUp) {
-                DrawTextStr(upVal, D2D1::RectF(cNet.left + 26, netRowY, cNet.left + 132, netRowY + 46), fmtValueRight_, cfg.textPrimary);
-                DrawTextStr(upUnit, D2D1::RectF(cNet.left + 142, netRowY, cNet.left + 236, netRowY + 46), fmtValueBold_, cfg.netUp);
-                DrawTextStr(L"Upload", D2D1::RectF(cNet.left + 236, netRowY, netRightLimit, netRowY + 46), fmtLabel_, cfg.textMuted);
+                DrawTextStr(L"Upload", D2D1::RectF(cNet.left + 32, rowY, cNet.left + 210, rowY + 18), fmtTiny_, cfg.textMuted);
+                DrawTextStr(upVal, D2D1::RectF(cNet.left + 32, rowY + 18, cNet.left + 132, rowY + 56), fmtValueBold_, cfg.textPrimary);
+                DrawTextStr(upUnit, D2D1::RectF(cNet.left + 130, rowY + 22, cNet.left + 214, rowY + 54), fmtSmallBold_, cfg.netUp);
             }
             if (isEnhanced && cfg.showNetSparkline) {
-                DrawNetSparkline(D2D1::RectF(cNet.right - 156, cNet.bottom - 116, cNet.right - 28, cNet.bottom - 38), data.netHistoryDown, data.netHistoryUp, cfg);
+                float spX0 = cNet.left + 228.0f;
+                float spX1 = cNet.right - 30.0f;
+                if (spX1 - spX0 > 100.0f) {
+                    DrawNetSparkline(D2D1::RectF(spX0, cNet.bottom - 118.0f, spX1, cNet.bottom - 44.0f), data.netHistoryDown, data.netHistoryUp, cfg);
+                }
             }
         }
 
         if (cfg.showStorageCard) {
-            D2D1_RECT_F cSto = D2D1::RectF(bx, botTop, bx + botW, botBottom);
+            D2D1_RECT_F cSto = D2D1::RectF(bx, botTop, bx + stoW, botBottom);
             DrawCard(cSto, cfg);
 
-            // Nur aktivierte Festplatten anzeigen (ohne 3er-Limit!)
             std::vector<const DriveMetric*> visDrives;
             for (const auto& d : data.drives) {
                 if (!IsDriveHidden(cfg, d.label)) visDrives.push_back(&d);
@@ -3622,84 +4120,78 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
 
             float stoTitleX = cSto.left + 32.0f;
             if (cfg.showIcons) {
-                float icoSz = (nDrives >= 4) ? 40.0f : 50.0f;
-                DrawStorageIcon(cSto.left + 28.0f, cSto.top + 14.0f, icoSz, cfg.textPrimary);
-                stoTitleX = cSto.left + 28.0f + icoSz + 12.0f;
+                float icoSz = (nDrives >= 4) ? 36.0f : 42.0f;
+                DrawStorageIcon(cSto.left + 30.0f, cSto.top + 20.0f, icoSz, cfg.textPrimary);
+                stoTitleX = cSto.left + 30.0f + icoSz + 14.0f;
             }
-            DrawTextStr(L"Storage", D2D1::RectF(stoTitleX, cSto.top + 12, cSto.right - 290, cSto.top + 58), fmtTitleLarge_, cfg.textMuted);
+            DrawTextStr(L"Speicher", D2D1::RectF(stoTitleX, cSto.top + 16, cSto.right - 220, cSto.top + 60), fmtTitleLarge_, cfg.textPrimary);
             if (cfg.showDriveIo) {
                 swprintf_s(buf, L"R %.0f · W %.0f MB/s", data.diskReadMbs, data.diskWriteMbs);
-                DrawTextStr(buf, D2D1::RectF(cSto.right - 340, cSto.top + 20, cSto.right - 148, cSto.top + 54), fmtTinyRight_, cfg.textMuted);
-            }
-            if (nDrives > 0) {
-                swprintf_s(buf, L"%d %s", static_cast<int>(nDrives), (nDrives == 1) ? L"Laufwerk" : L"Laufwerke");
-                DrawTextStr(buf, D2D1::RectF(cSto.right - 146, cSto.top + 20, cSto.right - 28, cSto.top + 54), fmtTinyRight_, cfg.textMuted);
+                DrawTextStr(buf, D2D1::RectF(cSto.right - 250, cSto.top + 20, cSto.right - 30, cSto.top + 56), fmtTinyRight_, cfg.textMuted);
             }
 
             if (nDrives == 0) {
                 DrawTextStr(L"Keine Laufwerke aktiviert", D2D1::RectF(cSto.left + 30, cSto.top + 70, cSto.right - 30, cSto.bottom - 20), fmtSmallCenter_, cfg.textMuted);
             } else if (nDrives >= 5) {
-                // Automatisches 2-Spalten-Grid fuer 5+ Laufwerke (z.B. 6, 8, 10 Festplatten)
                 const float colGap = 24.0f;
-                const float colW = (cSto.right - cSto.left - 56.0f - colGap) * 0.5f;
+                const float colW = (cSto.right - cSto.left - 60.0f - colGap) * 0.5f;
                 const size_t rows = (nDrives + 1) / 2;
-                const float availH = (cSto.bottom - 14.0f) - (cSto.top + 64.0f);
-                const float stepY = std::min(50.0f, availH / static_cast<float>(std::max<size_t>(1, rows)));
+                const float availH = (cSto.bottom - 18.0f) - (cSto.top + 68.0f);
+                const float stepY = std::min(48.0f, availH / static_cast<float>(std::max<size_t>(1, rows)));
                 for (size_t i = 0; i < nDrives; ++i) {
                     const auto* d = visDrives[i];
                     size_t col = i % 2;
                     size_t row = i / 2;
-                    float lx = cSto.left + 28.0f + static_cast<float>(col) * (colW + colGap);
-                    float ly = cSto.top + 64.0f + static_cast<float>(row) * stepY;
-                    DrawTextStr(d->label, D2D1::RectF(lx, ly, lx + 56, ly + 20), fmtSmall_, cfg.textPrimary);
+                    float lx = cSto.left + 30.0f + static_cast<float>(col) * (colW + colGap);
+                    float ly = cSto.top + 68.0f + static_cast<float>(row) * stepY;
+                    DrawTextStr(d->label, D2D1::RectF(lx, ly, lx + 50, ly + 18), fmtSmallBold_, cfg.textPrimary);
                     DrawProgressBar(
-                        D2D1::RectF(lx + 58, ly + 3, lx + colW - 60, ly + 17),
+                        D2D1::RectF(lx + 52, ly + 4, lx + colW - 56, ly + 13),
                         d->usedPct,
                         d->usedPct > 0 ? GetSemanticColor(cfg, d->usedPct, 75.0f, 90.0f) : cfg.gaugeTrack,
                         cfg
                     );
                     swprintf_s(buf, L"%d%%", static_cast<int>(std::round(d->usedPct)));
-                    DrawTextStr(buf, D2D1::RectF(lx + colW - 56, ly, lx + colW, ly + 20), fmtSmallRight_, cfg.textPrimary);
+                    DrawTextStr(buf, D2D1::RectF(lx + colW - 52, ly, lx + colW, ly + 18), fmtSmallRight_, cfg.textPrimary);
                     if (isEnhanced && stepY >= 34.0f) {
                         std::wstring subLeft = cfg.showDriveNames ? d->totalText : L"";
                         bool showTmp = cfg.showDriveTemps && d->tempC >= 1.0f;
                         if (d->freeGb >= 1000.0f) swprintf_s(buf, L"%.2f TB frei", d->freeGb / 1024.0f);
                         else swprintf_s(buf, L"%.0f GB frei", d->freeGb);
                         if (showTmp) {
-                            DrawTextStr(subLeft, D2D1::RectF(lx + 58, ly + 19, lx + colW - 196, ly + 34), fmtTiny_, cfg.textMuted);
-                            DrawTextStr(buf, D2D1::RectF(lx + colW - 192, ly + 19, lx + colW - 104, ly + 34), fmtTinyRight_, cfg.textMuted);
+                            DrawTextStr(subLeft, D2D1::RectF(lx + 52, ly + 16, lx + colW - 190, ly + 31), fmtTiny_, cfg.textMuted);
+                            DrawTextStr(buf, D2D1::RectF(lx + colW - 186, ly + 16, lx + colW - 102, ly + 31), fmtTinyRight_, cfg.textMuted);
                             swprintf_s(buf, L"%d°C", static_cast<int>(std::round(d->tempC)));
-                            DrawTextStr(buf, D2D1::RectF(lx + colW - 102, ly + 19, lx + colW - 60, ly + 34), fmtTinyRight_, GetSemanticColor(cfg, d->tempC, 45.0f, 55.0f));
+                            DrawTextStr(buf, D2D1::RectF(lx + colW - 98, ly + 16, lx + colW - 56, ly + 31), fmtTinyRight_, GetSemanticColor(cfg, d->tempC, 45.0f, 55.0f));
                         } else {
-                            DrawTextStr(subLeft, D2D1::RectF(lx + 58, ly + 19, lx + colW - 134, ly + 34), fmtTiny_, cfg.textMuted);
-                            DrawTextStr(buf, D2D1::RectF(lx + colW - 130, ly + 19, lx + colW - 60, ly + 34), fmtTinyRight_, cfg.textMuted);
+                            DrawTextStr(subLeft, D2D1::RectF(lx + 52, ly + 16, lx + colW - 130, ly + 31), fmtTiny_, cfg.textMuted);
+                            DrawTextStr(buf, D2D1::RectF(lx + colW - 126, ly + 16, lx + colW - 56, ly + 31), fmtTinyRight_, cfg.textMuted);
                         }
                     }
                 }
             } else {
-                // 1 bis 4 Laufwerke: Einspaltig, sauber ohne Abschneiden!
                 const bool compact4 = (nDrives >= 4);
-                const float availH = (cSto.bottom - 14.0f) - (cSto.top + (compact4 ? 62.0f : 74.0f));
-                const float stepY = (nDrives == 1) ? 72.0f : (nDrives == 2) ? 72.0f : (compact4 ? std::min(44.0f, availH / 4.0f) : 56.0f);
-                const float startY = cSto.top + (compact4 ? 64.0f : (nDrives == 3 ? 76.0f : 90.0f));
-                const float barH = compact4 ? 15.0f : (nDrives == 3 ? 20.0f : 26.0f);
-                const float lblW = compact4 ? 64.0f : 86.0f;
-                const float pctW = compact4 ? 68.0f : 82.0f;
+                const float availH = (cSto.bottom - 18.0f) - (cSto.top + (compact4 ? 68.0f : 78.0f));
+                const float stepY = (nDrives <= 2) ? 68.0f : (compact4 ? std::min(42.0f, availH / 4.0f) : 54.0f);
+                const float startY = cSto.top + (compact4 ? 68.0f : (nDrives == 3 ? 78.0f : 94.0f));
+                const float barH_d = compact4 ? 10.0f : (nDrives == 3 ? 14.0f : 18.0f);
+                const float lblW = compact4 ? 56.0f : 72.0f;
+                const float pctW = compact4 ? 60.0f : 72.0f;
 
                 for (size_t i = 0; i < nDrives; ++i) {
                     const auto* d = visDrives[i];
                     float y = startY + static_cast<float>(i) * stepY;
-                    DrawTextStr(d->label, D2D1::RectF(cSto.left + 28, y, cSto.left + 28 + lblW, y + barH + 4), compact4 ? fmtSmall_ : fmtValue_, cfg.textPrimary);
-                    float barX0 = cSto.left + 32 + lblW;
-                    float barX1 = cSto.right - 34 - pctW;
+                    DrawTextStr(d->label, D2D1::RectF(cSto.left + 30, y, cSto.left + 30 + lblW, y + barH_d + 8), compact4 ? fmtSmallBold_ : fmtValueBold_, cfg.textPrimary);
+                    float barX0 = cSto.left + 36 + lblW;
+                    float barX1 = cSto.right - 36 - pctW;
                     DrawProgressBar(
-                        D2D1::RectF(barX0, y + 2, barX1, y + 2 + barH),
+                        D2D1::RectF(barX0, y + 2, barX1, y + 2 + barH_d),
                         d->usedPct,
                         d->usedPct > 0 ? GetSemanticColor(cfg, d->usedPct, 75.0f, 90.0f) : cfg.gaugeTrack,
                         cfg
                     );
                     swprintf_s(buf, L"%d%%", static_cast<int>(std::round(d->usedPct)));
-                    DrawTextStr(buf, D2D1::RectF(cSto.right - 28 - pctW, y, cSto.right - 28, y + barH + 4), compact4 ? fmtSmallRight_ : fmtValueRight_, cfg.textPrimary);
+                    DrawTextStr(buf, D2D1::RectF(cSto.right - 30 - pctW, y, cSto.right - 30, y + barH_d + 8), compact4 ? fmtSmallRight_ : fmtValueBoldRight_, cfg.textPrimary);
 
                     if (isEnhanced) {
                         std::wstring leftInfo = cfg.showDriveNames ? d->totalText : L"";
@@ -3707,14 +4199,14 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
                         if (d->freeGb >= 1000.0f) swprintf_s(buf, L"%.2f TB frei", d->freeGb / 1024.0f);
                         else swprintf_s(buf, L"%.0f GB frei", d->freeGb);
                         if (showTmp) {
-                            const float tempW = 50.0f;
-                            DrawTextStr(leftInfo, D2D1::RectF(barX0, y + barH + 4, (barX0 + barX1) * 0.54f, y + barH + 21), fmtTiny_, cfg.textMuted);
-                            DrawTextStr(buf, D2D1::RectF((barX0 + barX1) * 0.42f, y + barH + 4, barX1 - tempW - 10.0f, y + barH + 21), fmtTinyRight_, cfg.textMuted);
+                            const float tempW = 48.0f;
+                            DrawTextStr(leftInfo, D2D1::RectF(barX0, y + barH_d + 5, (barX0 + barX1) * 0.54f, y + barH_d + 22), fmtTiny_, cfg.textMuted);
+                            DrawTextStr(buf, D2D1::RectF((barX0 + barX1) * 0.42f, y + barH_d + 5, barX1 - tempW - 8.0f, y + barH_d + 22), fmtTinyRight_, cfg.textMuted);
                             swprintf_s(buf, L"%d°C", static_cast<int>(std::round(d->tempC)));
-                            DrawTextStr(buf, D2D1::RectF(barX1 - tempW, y + barH + 4, barX1, y + barH + 21), fmtTinyRight_, GetSemanticColor(cfg, d->tempC, 45.0f, 55.0f));
+                            DrawTextStr(buf, D2D1::RectF(barX1 - tempW, y + barH_d + 5, barX1, y + barH_d + 22), fmtTinyRight_, GetSemanticColor(cfg, d->tempC, 45.0f, 55.0f));
                         } else {
-                            DrawTextStr(leftInfo, D2D1::RectF(barX0, y + barH + 4, (barX0 + barX1) * 0.58f, y + barH + 21), fmtTiny_, cfg.textMuted);
-                            DrawTextStr(buf, D2D1::RectF((barX0 + barX1) * 0.45f, y + barH + 4, barX1, y + barH + 21), fmtTinyRight_, cfg.textMuted);
+                            DrawTextStr(leftInfo, D2D1::RectF(barX0, y + barH_d + 5, (barX0 + barX1) * 0.58f, y + barH_d + 22), fmtTiny_, cfg.textMuted);
+                            DrawTextStr(buf, D2D1::RectF((barX0 + barX1) * 0.45f, y + barH_d + 5, barX1, y + barH_d + 22), fmtTinyRight_, cfg.textMuted);
                         }
                     }
                 }
@@ -3724,7 +4216,7 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
 
     // Fallback: Zahnrad-Button immer oben rechts erreichbar, auch wenn FPS-Karte ausgeblendet ist!
     if (!gearPlaced) {
-        gearRect_ = D2D1::RectF(BASE_W - pad - 60, pad + 8, BASE_W - pad - 6, pad + 62);
+        gearRect_ = D2D1::RectF(BASE_W - pad - 60, pad + 12, BASE_W - pad - 12, pad + 60);
         DrawGearButton(gearRect_, cfg);
     }
 
@@ -3776,6 +4268,1500 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
 }
 `;
 
+  const settingsUiH = `#pragma once
+#include <windows.h>
+#include <d2d1.h>
+#include <dwrite.h>
+#include <functional>
+#include <vector>
+#include <string>
+#include "config.h"
+#include "telemetry.h"
+
+struct SettingsCallbacks {
+    std::function<void(const MonitorConfig& cfg, bool liveOnly)> onApply;
+    std::function<void()> onOpenIni;
+    std::function<void()> onRelaunchAdmin;
+    std::function<void()> onClosed;
+};
+
+class SettingsWindow {
+public:
+    SettingsWindow() = default;
+    ~SettingsWindow();
+
+    bool Open(HWND owner,
+              const MonitorConfig& initialCfg,
+              const TelemetrySnapshot& snapshot,
+              bool isFullscreen,
+              bool isAdmin,
+              SettingsCallbacks callbacks);
+    bool IsOpen() const { return hwnd_ != nullptr; }
+    void Close();
+
+private:
+    enum class Tab { Display = 0, Sensors = 1, Hardware = 2, Design = 3, Limits = 4 };
+    enum class HitKind {
+        Tab,
+        StylePreset,
+        ThemePreset,
+        LayoutMode,
+        BarStyle,
+        ScaleMode,
+        ResPreset,
+        ToggleBool,
+        ToggleDrive,
+        StepInt,
+        StepFloat,
+        EditInt,
+        ButtonSave,
+        ButtonOpenIni,
+        ButtonAdmin,
+        ButtonCancel,
+        ScrollbarThumb
+    };
+
+    struct HitItem {
+        D2D1_RECT_F rect{};
+        HitKind kind = HitKind::Tab;
+        int id = 0;
+        int delta = 0;
+        bool* boolPtr = nullptr;
+        int* intPtr = nullptr;
+        float* floatPtr = nullptr;
+        int minInt = 0;
+        int maxInt = 10000;
+        float minFloat = 0.0f;
+        float maxFloat = 10000.0f;
+        float stepFloat = 1.0f;
+        std::wstring driveLabel;
+        bool scrollable = true;
+    };
+
+    static LRESULT CALLBACK WndProcThunk(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    void EnsureResources();
+    void DiscardResources();
+    void Render();
+    void RenderHeader(float w, float h);
+    void RenderTabBar(float w);
+    void RenderFooter(float w, float h);
+    float RenderDesignTab(float x, float y, float w);
+    float RenderDisplayTab(float x, float y, float w);
+    float RenderSensorsTab(float x, float y, float w);
+    float RenderHardwareTab(float x, float y, float w);
+    float RenderLimitsTab(float x, float y, float w);
+
+    void AddHit(const D2D1_RECT_F& r, HitKind kind, int id = 0, bool scrollable = true);
+    void DrawSectionTitle(const wchar_t* text, float x, float y, float w);
+    void DrawCard(const D2D1_RECT_F& r, D2D1_COLOR_F bg, D2D1_COLOR_F border, float radius = 10.0f, float strokeW = 1.0f);
+    void DrawTextLine(const wchar_t* text, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, D2D1_COLOR_F color,
+                      DWRITE_TEXT_ALIGNMENT halign = DWRITE_TEXT_ALIGNMENT_LEADING,
+                      DWRITE_PARAGRAPH_ALIGNMENT valign = DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    void DrawSwitchRow(const wchar_t* label, bool* target, float x, float y, float w, bool hovered);
+    void DrawDriveRow(const std::wstring& label, const std::wstring& title, float x, float y, float w, bool hovered);
+    void DrawIntStepperRow(const wchar_t* label, int* target, int minV, int maxV, int step, const wchar_t* suffix,
+                           float x, float y, float w, int editId);
+    void DrawFloatStepperRow(const wchar_t* label, float* target, float minV, float maxV, float step, const wchar_t* fmtStr,
+                             float x, float y, float w);
+    void DrawSegmented2(const wchar_t* leftLabel, const wchar_t* rightLabel, bool leftActive,
+                        HitKind kind, float x, float y, float w);
+    void DrawSegmented3(const wchar_t* l0, const wchar_t* l1, const wchar_t* l2, int activeIdx,
+                        HitKind kind, float x, float y, float w);
+    void DrawActionButton(const wchar_t* label, const D2D1_RECT_F& r, bool primary, bool enabled, bool hovered, HitKind kind);
+
+    void HandleClick(float x, float y);
+    void NotifyLiveApply();
+    void BeginInlineEdit(const HitItem& item);
+    void CommitInlineEdit(bool apply);
+    void CancelAndClose();
+    void SaveAndClose();
+    bool IsHovered(const D2D1_RECT_F& r, bool scrollable) const;
+    int HitIndexAt(float x, float y) const;
+    void ClampScroll();
+
+    HWND hwnd_ = nullptr;
+    HWND owner_ = nullptr;
+    HWND editHwnd_ = nullptr;
+    HBRUSH editBrush_ = nullptr;
+    HFONT editFont_ = nullptr;
+    int* editTargetInt_ = nullptr;
+    int editMinInt_ = 0;
+    int editMaxInt_ = 65535;
+    bool editActive_ = false;
+
+    MonitorConfig originalCfg_;
+    MonitorConfig workingCfg_;
+    TelemetrySnapshot snapshot_;
+    bool isAdmin_ = false;
+    bool saved_ = false;
+    SettingsCallbacks callbacks_;
+
+    Tab activeTab_ = Tab::Design;
+    float scrollY_ = 0.0f;
+    float contentHeight_ = 0.0f;
+    float viewWidth_ = 430.0f;
+    float viewHeight_ = 820.0f;
+    float mouseX_ = -1000.0f;
+    float mouseY_ = -1000.0f;
+    bool trackingMouse_ = false;
+    bool draggingThumb_ = false;
+    float dragStartY_ = 0.0f;
+    float dragStartScroll_ = 0.0f;
+    D2D1_RECT_F thumbRect_{};
+    D2D1_RECT_F trackRect_{};
+
+    std::vector<HitItem> hits_;
+
+    ID2D1Factory* factory_ = nullptr;
+    ID2D1HwndRenderTarget* rt_ = nullptr;
+    ID2D1SolidColorBrush* brush_ = nullptr;
+    IDWriteFactory* dwFactory_ = nullptr;
+    IDWriteTextFormat* fmtTitle_ = nullptr;
+    IDWriteTextFormat* fmtSection_ = nullptr;
+    IDWriteTextFormat* fmtBody_ = nullptr;
+    IDWriteTextFormat* fmtBodyBold_ = nullptr;
+    IDWriteTextFormat* fmtSmall_ = nullptr;
+    IDWriteTextFormat* fmtMono_ = nullptr;
+    IDWriteTextFormat* fmtTab_ = nullptr;
+    IDWriteTextFormat* fmtBtn_ = nullptr;
+};
+`;
+
+  const settingsUiCppPart1 = `#include "settings_ui.h"
+#include <windowsx.h>
+#include <dwmapi.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cwchar>
+
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+
+namespace {
+    constexpr float HEADER_H = 52.0f;
+    constexpr float TAB_H = 52.0f;
+    constexpr float FOOTER_H = 68.0f;
+    constexpr float PAD_X = 16.0f;
+    constexpr int IDC_INLINE_EDIT = 9001;
+
+    inline D2D1_COLOR_F Hex(uint32_t rgb, float a = 1.0f) {
+        return D2D1::ColorF(
+            ((rgb >> 16) & 0xFF) / 255.0f,
+            ((rgb >> 8) & 0xFF) / 255.0f,
+            (rgb & 0xFF) / 255.0f,
+            a
+        );
+    }
+
+    inline D2D1_COLOR_F ToD2D(const ColorRGB& c, float a = 1.0f) {
+        return D2D1::ColorF(c.r, c.g, c.b, a);
+    }
+
+    inline ColorRGB Rgb(uint32_t hex) {
+        return {
+            ((hex >> 16) & 0xFF) / 255.0f,
+            ((hex >> 8) & 0xFF) / 255.0f,
+            (hex & 0xFF) / 255.0f
+        };
+    }
+
+    struct ThemePresetDef {
+        const char* id;
+        const wchar_t* name;
+        uint32_t bg;
+        uint32_t cardBg;
+        uint32_t cardBorder;
+        uint32_t textPrimary;
+        uint32_t textMuted;
+        uint32_t gaugeTrack;
+        uint32_t gaugeAccent;
+        uint32_t fpsColor;
+        uint32_t barGood;
+        uint32_t barWarn;
+        uint32_t barCrit;
+        uint32_t netDown;
+        uint32_t netUp;
+    };
+
+    const ThemePresetDef kThemes[] = {
+        { "apex-obsidian",  L"Apex Obsidian",  0x05080F, 0x0C111B, 0x1F2A3C, 0xF1F5F9, 0x8896AB, 0x192232, 0x22D3EE, 0x38BDF8, 0x34D399, 0xFBBF24, 0xFB7185, 0x22D3EE, 0xFB923C },
+        { "studio-minimal", L"Studio Minimal", 0x090A0D, 0x12141A, 0x232732, 0xF4F4F5, 0x8A919E, 0x1D212B, 0x38BDF8, 0xD9F99D, 0x4ADE80, 0xFACC15, 0xF87171, 0x7DD3FC, 0xE2E8F0 },
+        { "braun-signal",   L"Braun Signal",   0x111214, 0x17191C, 0x2D3035, 0xECEAE4, 0x94938E, 0x26282C, 0xFF5A1F, 0xFF5A1F, 0x34A873, 0xE8A838, 0xFF5A1F, 0xECEAE4, 0xFF5A1F },
+        { "spatial-glass",  L"Spatial Glass",  0x060913, 0x0E1424, 0x283552, 0xEEF6FF, 0x8EA2C0, 0x1B2640, 0x6EE7B7, 0x7DD3FC, 0x5EEAD4, 0xFDE047, 0xFB7185, 0x5EEAD4, 0x818CF8 },
+        { "oled-classic",   L"OLED Klassisch", 0x000000, 0x030304, 0x3A3D42, 0xF2F2F2, 0xA6ACB3, 0x3B3E42, 0x14B8E8, 0xF5EE00, 0x00D900, 0xF2E400, 0xF01818, 0x1DE628, 0xF55C14 },
+        { "slate-pro",      L"Graphit Pro",    0x0B0E14, 0x121620, 0x2A3242, 0xF1F5F9, 0x94A3B8, 0x252D3C, 0x38BDF8, 0xFBBF24, 0x22C55E, 0xEAB308, 0xEF4444, 0x4ADE80, 0xFB923C },
+        { "amd-ember",      L"Ryzen Glut",     0x060506, 0x0D0B0C, 0x3D2A2A, 0xF7F3F3, 0xB39EA0, 0x352627, 0xFF5A1F, 0xFFBF24, 0x22C55E, 0xF59E0B, 0xEF233C, 0x2DD4BF, 0xFF5A1F },
+        { "nordic-ice",     L"Arktis Blau",    0x04070D, 0x09101A, 0x243447, 0xE8F1FA, 0x8BA3BC, 0x1C2A3A, 0x0EA5E9, 0x7DD3FC, 0x10B981, 0xFACC15, 0xF43F5E, 0x34D399, 0x38BDF8 },
+    };
+    constexpr int kThemeCount = static_cast<int>(sizeof(kThemes) / sizeof(kThemes[0]));
+
+    struct StylePresetDef {
+        const char* id;
+        const wchar_t* name;
+        const wchar_t* subtitle;
+        int themeIdx;
+        float cardRadius;
+        float borderWidth;
+        const char* barStyle;
+        float paddingScale;
+    };
+
+    const StylePresetDef kStyles[] = {
+        { "apex",       L"Apex Flagship",  L"Tacho-Skala · Glas · Leuchtverlauf", 0, 18.0f, 1.0f, "flat",      1.00f },
+        { "minimal",    L"Studio Minimal", L"Ruhig · Feine Ringe · Präzise",      1, 14.0f, 1.0f, "flat",      1.00f },
+        { "industrial", L"Industrie",      L"Braun-Look · LED-Segmente · Orange", 2,  4.0f, 1.0f, "segmented", 0.90f },
+        { "glass",      L"Spatial Glass",  L"Doppelring · Milchglas · Mint",      3, 22.0f, 1.0f, "flat",      1.05f },
+        { "classic",    L"Klassik OLED",   L"Originales Sensor-Layout",           4, 12.0f, 2.0f, "glossy",    1.00f },
+    };
+    constexpr int kStyleCount = static_cast<int>(sizeof(kStyles) / sizeof(kStyles[0]));
+
+    struct ResPresetDef {
+        const wchar_t* name;
+        const wchar_t* sub;
+        int w;
+        int h;
+    };
+
+    const ResPresetDef kResPresets[] = {
+        { L"Full HD",         L"1920 × 1080", 1920, 1080 },
+        { L"QHD 2K",          L"2560 × 1440", 2560, 1440 },
+        { L"4K UHD",          L"3840 × 2160", 3840, 2160 },
+        { L"HD Ready",        L"1280 × 720",  1280,  720 },
+        { L"Sensor-Panel 7\\"", L"1024 × 600",  1024,  600 },
+        { L"Mini-LCD 5\\"",     L"800 × 480",    800,  480 },
+        { L"Ultrawide",       L"1920 × 480",  1920,  480 },
+        { L"Hochkant 1080",   L"1080 × 1920", 1080, 1920 },
+    };
+    constexpr int kResCount = static_cast<int>(sizeof(kResPresets) / sizeof(kResPresets[0]));
+
+    void ApplyTheme(MonitorConfig& cfg, int idx) {
+        if (idx < 0 || idx >= kThemeCount) return;
+        const auto& t = kThemes[idx];
+        cfg.background  = Rgb(t.bg);
+        cfg.cardBg      = Rgb(t.cardBg);
+        cfg.cardBorder  = Rgb(t.cardBorder);
+        cfg.textPrimary = Rgb(t.textPrimary);
+        cfg.textMuted   = Rgb(t.textMuted);
+        cfg.gaugeTrack  = Rgb(t.gaugeTrack);
+        cfg.gaugeAccent = Rgb(t.gaugeAccent);
+        cfg.fpsColor    = Rgb(t.fpsColor);
+        cfg.barGood     = Rgb(t.barGood);
+        cfg.barWarn     = Rgb(t.barWarn);
+        cfg.barCrit     = Rgb(t.barCrit);
+        cfg.netDown     = Rgb(t.netDown);
+        cfg.netUp       = Rgb(t.netUp);
+    }
+
+    bool ColorClose(const ColorRGB& a, uint32_t hex) {
+        ColorRGB b = Rgb(hex);
+        return std::fabs(a.r - b.r) < 0.025f &&
+               std::fabs(a.g - b.g) < 0.025f &&
+               std::fabs(a.b - b.b) < 0.025f;
+    }
+
+    int DetectThemeIndex(const MonitorConfig& cfg) {
+        for (int i = 0; i < kThemeCount; ++i) {
+            if (ColorClose(cfg.background, kThemes[i].bg) &&
+                ColorClose(cfg.cardBg, kThemes[i].cardBg) &&
+                ColorClose(cfg.gaugeAccent, kThemes[i].gaugeAccent)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    void ApplyStyle(MonitorConfig& cfg, int idx) {
+        if (idx < 0 || idx >= kStyleCount) return;
+        const auto& s = kStyles[idx];
+        cfg.designStyle  = s.id;
+        cfg.cardRadius   = s.cardRadius;
+        cfg.borderWidth  = s.borderWidth;
+        cfg.barStyle     = s.barStyle;
+        cfg.paddingScale = s.paddingScale;
+        ApplyTheme(cfg, s.themeIdx);
+    }
+
+    bool PtInRectF(const D2D1_RECT_F& r, float x, float y) {
+        return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    }
+
+    // Palette matching AI Studio dark sidebar 1:1
+    inline D2D1_COLOR_F PalBg()         { return Hex(0x080B12); }
+    inline D2D1_COLOR_F PalSurface()    { return Hex(0x0C111B); }
+    inline D2D1_COLOR_F PalSurfaceHov() { return Hex(0x111827); }
+    inline D2D1_COLOR_F PalActiveBg()   { return Hex(0x0B2133); }
+    inline D2D1_COLOR_F PalBorder()     { return Hex(0x1F2A3C); }
+    inline D2D1_COLOR_F PalBorderHov()  { return Hex(0x334155); }
+    inline D2D1_COLOR_F PalCyan()       { return Hex(0x38BDF8); }
+    inline D2D1_COLOR_F PalText()       { return Hex(0xF1F5F9); }
+    inline D2D1_COLOR_F PalMuted()      { return Hex(0x8896AB); }
+    inline D2D1_COLOR_F PalDim()        { return Hex(0x64748B); }
+
+    std::wstring ToHexW(const ColorRGB& c) {
+        std::string h = ColorToHex(c);
+        return Utf8ToWide(h);
+    }
+}
+
+SettingsWindow::~SettingsWindow() {
+    Close();
+    DiscardResources();
+    if (editBrush_) { DeleteObject(editBrush_); editBrush_ = nullptr; }
+    if (editFont_) { DeleteObject(editFont_); editFont_ = nullptr; }
+    if (fmtTitle_) { fmtTitle_->Release(); fmtTitle_ = nullptr; }
+    if (fmtSection_) { fmtSection_->Release(); fmtSection_ = nullptr; }
+    if (fmtBody_) { fmtBody_->Release(); fmtBody_ = nullptr; }
+    if (fmtBodyBold_) { fmtBodyBold_->Release(); fmtBodyBold_ = nullptr; }
+    if (fmtSmall_) { fmtSmall_->Release(); fmtSmall_ = nullptr; }
+    if (fmtMono_) { fmtMono_->Release(); fmtMono_ = nullptr; }
+    if (fmtTab_) { fmtTab_->Release(); fmtTab_ = nullptr; }
+    if (fmtBtn_) { fmtBtn_->Release(); fmtBtn_ = nullptr; }
+    if (dwFactory_) { dwFactory_->Release(); dwFactory_ = nullptr; }
+    if (factory_) { factory_->Release(); factory_ = nullptr; }
+}
+
+bool SettingsWindow::Open(HWND owner,
+                          const MonitorConfig& initialCfg,
+                          const TelemetrySnapshot& snapshot,
+                          bool isFullscreen,
+                          bool isAdmin,
+                          SettingsCallbacks callbacks) {
+    if (hwnd_) {
+        SetForegroundWindow(hwnd_);
+        return true;
+    }
+
+    owner_ = owner;
+    originalCfg_ = initialCfg;
+    originalCfg_.fullscreen = isFullscreen;
+    workingCfg_ = originalCfg_;
+    snapshot_ = snapshot;
+    isAdmin_ = isAdmin;
+    saved_ = false;
+    callbacks_ = std::move(callbacks);
+    activeTab_ = Tab::Design;
+    scrollY_ = 0.0f;
+
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = WndProcThunk;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = nullptr;
+        wc.lpszClassName = L"PCMonitorDarkSettingsWnd";
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+
+    MONITORINFO mi{ sizeof(mi) };
+    GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY), &mi);
+    int workH = static_cast<int>(mi.rcWork.bottom - mi.rcWork.top);
+    int workW = static_cast<int>(mi.rcWork.right - mi.rcWork.left);
+
+    int winW = 436;
+    int winH = std::min(880, std::max(600, workH - 48));
+    RECT rcOwner{};
+    GetWindowRect(owner, &rcOwner);
+
+    int ownerH = static_cast<int>(rcOwner.bottom - rcOwner.top);
+    int posX = static_cast<int>(rcOwner.right) - winW - 18;
+    int posY = static_cast<int>(rcOwner.top) + std::max(0, (ownerH - winH) / 2);
+    posX = std::max(static_cast<int>(mi.rcWork.left) + 12, std::min(posX, static_cast<int>(mi.rcWork.left) + workW - winW - 12));
+    posY = std::max(static_cast<int>(mi.rcWork.top) + 12, std::min(posY, static_cast<int>(mi.rcWork.top) + workH - winH - 12));
+
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE;
+    DWORD exStyle = WS_EX_TOOLWINDOW | (initialCfg.alwaysOnTop ? WS_EX_TOPMOST : 0);
+
+    hwnd_ = CreateWindowExW(
+        exStyle,
+        L"PCMonitorDarkSettingsWnd",
+        L"Einstellungen — PC Monitor Studio",
+        style,
+        posX, posY, winW, winH,
+        owner, nullptr, GetModuleHandleW(nullptr), this
+    );
+    if (!hwnd_) return false;
+
+    BOOL useDark = TRUE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &useDark, sizeof(useDark));
+
+    ShowWindow(hwnd_, SW_SHOW);
+    UpdateWindow(hwnd_);
+    return true;
+}
+
+void SettingsWindow::Close() {
+    CommitInlineEdit(false);
+    if (hwnd_) {
+        HWND h = hwnd_;
+        hwnd_ = nullptr;
+        DestroyWindow(h);
+    }
+}
+
+LRESULT CALLBACK SettingsWindow::WndProcThunk(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    SettingsWindow* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        self = static_cast<SettingsWindow*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        self->hwnd_ = hwnd;
+    } else {
+        self = reinterpret_cast<SettingsWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (self) return self->HandleMessage(hwnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+`;
+
+  const settingsUiCppPart2 = `
+LRESULT SettingsWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_SIZE:
+            viewWidth_ = static_cast<float>(LOWORD(lParam));
+            viewHeight_ = static_cast<float>(HIWORD(lParam));
+            if (rt_) {
+                rt_->Resize(D2D1::SizeU(LOWORD(lParam), HIWORD(lParam)));
+            }
+            ClampScroll();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            BeginPaint(hwnd, &ps);
+            Render();
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            mmi->ptMinTrackSize.x = 380;
+            mmi->ptMinTrackSize.y = 480;
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            CommitInlineEdit(true);
+            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            scrollY_ -= static_cast<float>(delta) * 0.45f;
+            ClampScroll();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!trackingMouse_) {
+                TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+                TrackMouseEvent(&tme);
+                trackingMouse_ = true;
+            }
+            mouseX_ = static_cast<float>(GET_X_LPARAM(lParam));
+            mouseY_ = static_cast<float>(GET_Y_LPARAM(lParam));
+
+            if (draggingThumb_) {
+                float trackH = trackRect_.bottom - trackRect_.top;
+                float thumbH = thumbRect_.bottom - thumbRect_.top;
+                float maxThumb = std::max(1.0f, trackH - thumbH);
+                float maxScroll = std::max(0.0f, contentHeight_ - (viewHeight_ - HEADER_H - TAB_H - FOOTER_H));
+                float dy = mouseY_ - dragStartY_;
+                scrollY_ = dragStartScroll_ + (dy / maxThumb) * maxScroll;
+                ClampScroll();
+            }
+
+            bool hand = (HitIndexAt(mouseX_, mouseY_) >= 0) || draggingThumb_;
+            SetCursor(LoadCursorW(nullptr, hand ? IDC_HAND : IDC_ARROW));
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            trackingMouse_ = false;
+            mouseX_ = -1000.0f;
+            mouseY_ = -1000.0f;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_LBUTTONDOWN: {
+            SetFocus(hwnd);
+            float x = static_cast<float>(GET_X_LPARAM(lParam));
+            float y = static_cast<float>(GET_Y_LPARAM(lParam));
+            CommitInlineEdit(true);
+            if (PtInRectF(thumbRect_, x, y)) {
+                draggingThumb_ = true;
+                dragStartY_ = y;
+                dragStartScroll_ = scrollY_;
+                SetCapture(hwnd);
+                return 0;
+            }
+            HandleClick(x, y);
+            return 0;
+        }
+        case WM_LBUTTONUP:
+            if (draggingThumb_) {
+                draggingThumb_ = false;
+                ReleaseCapture();
+            }
+            return 0;
+        case WM_CTLCOLOREDIT: {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            SetTextColor(hdc, RGB(241, 245, 249));
+            SetBkColor(hdc, RGB(12, 17, 27));
+            if (!editBrush_) editBrush_ = CreateSolidBrush(RGB(12, 17, 27));
+            return reinterpret_cast<LRESULT>(editBrush_);
+        }
+        case WM_COMMAND:
+            if (LOWORD(wParam) == IDC_INLINE_EDIT && HIWORD(wParam) == EN_KILLFOCUS) {
+                CommitInlineEdit(true);
+                return 0;
+            }
+            break;
+        case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE) {
+                if (editActive_) CommitInlineEdit(false);
+                else CancelAndClose();
+                return 0;
+            }
+            if (wParam == VK_RETURN && editActive_) {
+                CommitInlineEdit(true);
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            CancelAndClose();
+            return 0;
+        case WM_DESTROY:
+            CommitInlineEdit(false);
+            hwnd_ = nullptr;
+            if (!saved_ && callbacks_.onApply) {
+                callbacks_.onApply(originalCfg_, true);
+            }
+            if (callbacks_.onClosed) {
+                callbacks_.onClosed();
+            }
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void SettingsWindow::EnsureResources() {
+    if (!factory_) {
+        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &factory_);
+    }
+    if (!dwFactory_) {
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwFactory_));
+    }
+    if (dwFactory_ && !fmtTitle_) {
+        dwFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.5f, L"de-DE", &fmtTitle_);
+        dwFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"de-DE", &fmtSection_);
+        dwFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"de-DE", &fmtBody_);
+        dwFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"de-DE", &fmtBodyBold_);
+        dwFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.5f, L"de-DE", &fmtSmall_);
+        dwFactory_->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.5f, L"de-DE", &fmtMono_);
+        dwFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.5f, L"de-DE", &fmtTab_);
+        dwFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"de-DE", &fmtBtn_);
+
+        if (fmtTitle_) fmtTitle_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (fmtSection_) fmtSection_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (fmtBody_) fmtBody_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (fmtBodyBold_) fmtBodyBold_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (fmtMono_) fmtMono_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (fmtTab_) fmtTab_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (fmtBtn_) fmtBtn_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
+    if (!rt_ && factory_ && hwnd_) {
+        RECT rc{};
+        GetClientRect(hwnd_, &rc);
+        D2D1_SIZE_U sz = D2D1::SizeU(static_cast<UINT32>(std::max<LONG>(1, rc.right - rc.left)), static_cast<UINT32>(std::max<LONG>(1, rc.bottom - rc.top)));
+        factory_->CreateHwndRenderTarget(D2D1::RenderTargetProperties(), D2D1::HwndRenderTargetProperties(hwnd_, sz), &rt_);
+        if (rt_) {
+            rt_->CreateSolidColorBrush(PalText(), &brush_);
+            rt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+        }
+    }
+}
+
+void SettingsWindow::DiscardResources() {
+    if (brush_) { brush_->Release(); brush_ = nullptr; }
+    if (rt_) { rt_->Release(); rt_ = nullptr; }
+}
+
+void SettingsWindow::AddHit(const D2D1_RECT_F& r, HitKind kind, int id, bool scrollable) {
+    HitItem h;
+    h.rect = r;
+    h.kind = kind;
+    h.id = id;
+    h.scrollable = scrollable;
+    hits_.push_back(std::move(h));
+}
+
+bool SettingsWindow::IsHovered(const D2D1_RECT_F& r, bool scrollable) const {
+    float ty = scrollable ? (mouseY_ + scrollY_) : mouseY_;
+    if (scrollable) {
+        if (mouseY_ < HEADER_H + TAB_H || mouseY_ > viewHeight_ - FOOTER_H) return false;
+    }
+    return PtInRectF(r, mouseX_, ty);
+}
+
+int SettingsWindow::HitIndexAt(float x, float y) const {
+    bool inContent = (y >= HEADER_H + TAB_H && y <= viewHeight_ - FOOTER_H);
+    for (int i = static_cast<int>(hits_.size()) - 1; i >= 0; --i) {
+        const auto& h = hits_[i];
+        if (h.scrollable && !inContent) continue;
+        float ty = h.scrollable ? (y + scrollY_) : y;
+        if (PtInRectF(h.rect, x, ty)) return i;
+    }
+    return -1;
+}
+
+void SettingsWindow::ClampScroll() {
+    float bodyH = std::max(100.0f, viewHeight_ - HEADER_H - TAB_H - FOOTER_H);
+    float maxScroll = std::max(0.0f, contentHeight_ - bodyH);
+    scrollY_ = std::max(0.0f, std::min(scrollY_, maxScroll));
+}
+
+void SettingsWindow::DrawCard(const D2D1_RECT_F& r, D2D1_COLOR_F bg, D2D1_COLOR_F border, float radius, float strokeW) {
+    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, radius, radius);
+    brush_->SetColor(bg);
+    rt_->FillRoundedRectangle(rr, brush_);
+    brush_->SetColor(border);
+    rt_->DrawRoundedRectangle(rr, brush_, strokeW);
+}
+
+void SettingsWindow::DrawTextLine(const wchar_t* text, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, D2D1_COLOR_F color,
+                                  DWRITE_TEXT_ALIGNMENT halign, DWRITE_PARAGRAPH_ALIGNMENT valign) {
+    if (!fmt || !text) return;
+    fmt->SetTextAlignment(halign);
+    fmt->SetParagraphAlignment(valign);
+    brush_->SetColor(color);
+    rt_->DrawText(text, static_cast<UINT32>(wcslen(text)), fmt, r, brush_, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void SettingsWindow::DrawSectionTitle(const wchar_t* text, float x, float y, float w) {
+    DrawTextLine(text, D2D1::RectF(x, y, x + w, y + 20.0f), fmtSection_, PalText());
+}
+
+void SettingsWindow::DrawSwitchRow(const wchar_t* label, bool* target, float x, float y, float w, bool hovered) {
+    const float rowH = 34.0f;
+    D2D1_RECT_F rowR = D2D1::RectF(x, y, x + w, y + rowH);
+    if (hovered) {
+        brush_->SetColor(Hex(0x111827, 0.7f));
+        rt_->FillRoundedRectangle(D2D1::RoundedRect(rowR, 7.0f, 7.0f), brush_);
+    }
+    DrawTextLine(label, D2D1::RectF(x + 8.0f, y, x + w - 52.0f, y + rowH), fmtBody_, *target ? PalText() : PalMuted());
+
+    // Pill switch
+    float sw = 38.0f, sh = 20.0f;
+    float sx = x + w - sw - 8.0f;
+    float sy = y + (rowH - sh) * 0.5f;
+    D2D1_RECT_F sr = D2D1::RectF(sx, sy, sx + sw, sy + sh);
+    brush_->SetColor(*target ? PalCyan() : Hex(0x1E293B));
+    rt_->FillRoundedRectangle(D2D1::RoundedRect(sr, sh * 0.5f, sh * 0.5f), brush_);
+    if (!*target) {
+        brush_->SetColor(PalBorderHov());
+        rt_->DrawRoundedRectangle(D2D1::RoundedRect(sr, sh * 0.5f, sh * 0.5f), brush_, 1.0f);
+    }
+    float knobR = 7.0f;
+    float knobX = *target ? (sx + sw - knobR - 3.5f) : (sx + knobR + 3.5f);
+    brush_->SetColor(*target ? Hex(0x04101B) : Hex(0xCBD5E1));
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knobX, sy + sh * 0.5f), knobR, knobR), brush_);
+
+    HitItem h;
+    h.rect = rowR;
+    h.kind = HitKind::ToggleBool;
+    h.boolPtr = target;
+    h.scrollable = true;
+    hits_.push_back(std::move(h));
+}
+
+void SettingsWindow::DrawDriveRow(const std::wstring& label, const std::wstring& title, float x, float y, float w, bool hovered) {
+    bool enabled = !IsDriveHidden(workingCfg_, label);
+    const float rowH = 34.0f;
+    D2D1_RECT_F rowR = D2D1::RectF(x, y, x + w, y + rowH);
+    if (hovered) {
+        brush_->SetColor(Hex(0x111827, 0.7f));
+        rt_->FillRoundedRectangle(D2D1::RoundedRect(rowR, 7.0f, 7.0f), brush_);
+    }
+    DrawTextLine(title.c_str(), D2D1::RectF(x + 8.0f, y, x + w - 52.0f, y + rowH), fmtBody_, enabled ? PalText() : PalMuted());
+
+    float sw = 38.0f, sh = 20.0f;
+    float sx = x + w - sw - 8.0f;
+    float sy = y + (rowH - sh) * 0.5f;
+    D2D1_RECT_F sr = D2D1::RectF(sx, sy, sx + sw, sy + sh);
+    brush_->SetColor(enabled ? PalCyan() : Hex(0x1E293B));
+    rt_->FillRoundedRectangle(D2D1::RoundedRect(sr, sh * 0.5f, sh * 0.5f), brush_);
+    float knobR = 7.0f;
+    float knobX = enabled ? (sx + sw - knobR - 3.5f) : (sx + knobR + 3.5f);
+    brush_->SetColor(enabled ? Hex(0x04101B) : Hex(0xCBD5E1));
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knobX, sy + sh * 0.5f), knobR, knobR), brush_);
+
+    HitItem h;
+    h.rect = rowR;
+    h.kind = HitKind::ToggleDrive;
+    h.driveLabel = label;
+    h.scrollable = true;
+    hits_.push_back(std::move(h));
+}
+
+void SettingsWindow::DrawIntStepperRow(const wchar_t* label, int* target, int minV, int maxV, int step, const wchar_t* suffix,
+                                       float x, float y, float w, int editId) {
+    const float rowH = 36.0f;
+    DrawTextLine(label, D2D1::RectF(x + 4.0f, y, x + w - 154.0f, y + rowH), fmtBody_, PalMuted());
+
+    float boxX = x + w - 148.0f;
+    float boxY = y + 4.0f;
+    float boxH = 28.0f;
+    D2D1_RECT_F minusR = D2D1::RectF(boxX, boxY, boxX + 28.0f, boxY + boxH);
+    D2D1_RECT_F valR   = D2D1::RectF(boxX + 32.0f, boxY, boxX + 116.0f, boxY + boxH);
+    D2D1_RECT_F plusR  = D2D1::RectF(boxX + 120.0f, boxY, boxX + 148.0f, boxY + boxH);
+
+    DrawCard(minusR, IsHovered(minusR, true) ? PalSurfaceHov() : PalSurface(), PalBorder(), 6.0f);
+    DrawTextLine(L"-", minusR, fmtBodyBold_, PalText(), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+    DrawCard(valR, PalSurface(), IsHovered(valR, true) ? PalCyan() : PalBorder(), 6.0f);
+    wchar_t buf[64] = {};
+    swprintf_s(buf, L"%d%s", *target, suffix ? suffix : L"");
+    DrawTextLine(buf, valR, fmtMono_, PalText(), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+    DrawCard(plusR, IsHovered(plusR, true) ? PalSurfaceHov() : PalSurface(), PalBorder(), 6.0f);
+    DrawTextLine(L"+", plusR, fmtBodyBold_, PalText(), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+    HitItem hm{ minusR, HitKind::StepInt, editId, -step, nullptr, target, nullptr, minV, maxV, 0.0f, 0.0f, 0.0f, L"", true };
+    HitItem hv{ valR,   HitKind::EditInt, editId, 0,     nullptr, target, nullptr, minV, maxV, 0.0f, 0.0f, 0.0f, L"", true };
+    HitItem hp{ plusR,  HitKind::StepInt, editId, step,  nullptr, target, nullptr, minV, maxV, 0.0f, 0.0f, 0.0f, L"", true };
+    hits_.push_back(hm);
+    hits_.push_back(hv);
+    hits_.push_back(hp);
+}
+
+void SettingsWindow::DrawFloatStepperRow(const wchar_t* label, float* target, float minV, float maxV, float step, const wchar_t* fmtStr,
+                                         float x, float y, float w) {
+    const float rowH = 36.0f;
+    DrawTextLine(label, D2D1::RectF(x + 4.0f, y, x + w - 154.0f, y + rowH), fmtBody_, PalMuted());
+
+    float boxX = x + w - 148.0f;
+    float boxY = y + 4.0f;
+    float boxH = 28.0f;
+    D2D1_RECT_F minusR = D2D1::RectF(boxX, boxY, boxX + 28.0f, boxY + boxH);
+    D2D1_RECT_F valR   = D2D1::RectF(boxX + 32.0f, boxY, boxX + 116.0f, boxY + boxH);
+    D2D1_RECT_F plusR  = D2D1::RectF(boxX + 120.0f, boxY, boxX + 148.0f, boxY + boxH);
+
+    DrawCard(minusR, IsHovered(minusR, true) ? PalSurfaceHov() : PalSurface(), PalBorder(), 6.0f);
+    DrawTextLine(L"-", minusR, fmtBodyBold_, PalText(), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+    DrawCard(valR, PalSurface(), PalBorder(), 6.0f);
+    wchar_t buf[64] = {};
+    swprintf_s(buf, fmtStr, *target);
+    DrawTextLine(buf, valR, fmtMono_, PalText(), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+    DrawCard(plusR, IsHovered(plusR, true) ? PalSurfaceHov() : PalSurface(), PalBorder(), 6.0f);
+    DrawTextLine(L"+", plusR, fmtBodyBold_, PalText(), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+    HitItem hm{ minusR, HitKind::StepFloat, 0, -1, nullptr, nullptr, target, 0, 0, minV, maxV, step, L"", true };
+    HitItem hp{ plusR,  HitKind::StepFloat, 0,  1, nullptr, nullptr, target, 0, 0, minV, maxV, step, L"", true };
+    hits_.push_back(hm);
+    hits_.push_back(hp);
+}
+
+void SettingsWindow::DrawSegmented2(const wchar_t* leftLabel, const wchar_t* rightLabel, bool leftActive,
+                                    HitKind kind, float x, float y, float w) {
+    float h = 38.0f;
+    DrawCard(D2D1::RectF(x, y, x + w, y + h), PalSurface(), PalBorder(), 10.0f);
+    float innerPad = 3.0f;
+    float segW = (w - innerPad * 2.0f) * 0.5f;
+    D2D1_RECT_F r0 = D2D1::RectF(x + innerPad, y + innerPad, x + innerPad + segW, y + h - innerPad);
+    D2D1_RECT_F r1 = D2D1::RectF(x + innerPad + segW, y + innerPad, x + w - innerPad, y + h - innerPad);
+
+    if (leftActive) DrawCard(r0, PalActiveBg(), Hex(0x1E3A54), 7.0f);
+    else if (IsHovered(r0, true)) DrawCard(r0, PalSurfaceHov(), D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), 7.0f);
+
+    if (!leftActive) DrawCard(r1, PalActiveBg(), Hex(0x1E3A54), 7.0f);
+    else if (IsHovered(r1, true)) DrawCard(r1, PalSurfaceHov(), D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), 7.0f);
+
+    DrawTextLine(leftLabel, r0, fmtBodyBold_, leftActive ? PalCyan() : PalMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+    DrawTextLine(rightLabel, r1, fmtBodyBold_, !leftActive ? PalCyan() : PalMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+    AddHit(r0, kind, 0, true);
+    AddHit(r1, kind, 1, true);
+}
+
+void SettingsWindow::DrawSegmented3(const wchar_t* l0, const wchar_t* l1, const wchar_t* l2, int activeIdx,
+                                    HitKind kind, float x, float y, float w) {
+    float h = 38.0f;
+    DrawCard(D2D1::RectF(x, y, x + w, y + h), PalSurface(), PalBorder(), 10.0f);
+    float innerPad = 3.0f;
+    float segW = (w - innerPad * 2.0f) / 3.0f;
+    const wchar_t* labels[3] = { l0, l1, l2 };
+    for (int i = 0; i < 3; ++i) {
+        D2D1_RECT_F sr = D2D1::RectF(x + innerPad + i * segW, y + innerPad, x + innerPad + (i + 1) * segW, y + h - innerPad);
+        bool active = (i == activeIdx);
+        if (active) DrawCard(sr, Hex(0x1E293B), PalBorderHov(), 7.0f);
+        else if (IsHovered(sr, true)) DrawCard(sr, PalSurfaceHov(), D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), 7.0f);
+        DrawTextLine(labels[i], sr, fmtBodyBold_, active ? PalText() : PalMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        AddHit(sr, kind, i, true);
+    }
+}
+
+void SettingsWindow::DrawActionButton(const wchar_t* label, const D2D1_RECT_F& r, bool primary, bool enabled, bool hovered, HitKind kind) {
+    if (primary) {
+        D2D1_COLOR_F bg = !enabled ? Hex(0x1E293B) : (hovered ? Hex(0x7DD3FC) : PalCyan());
+        DrawCard(r, bg, bg, 8.0f);
+        DrawTextLine(label, r, fmtBtn_, enabled ? Hex(0x04101B) : PalDim(), DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else {
+        D2D1_COLOR_F bg = !enabled ? Hex(0x0B0F17) : (hovered ? PalSurfaceHov() : PalSurface());
+        DrawCard(r, bg, hovered && enabled ? PalBorderHov() : PalBorder(), 8.0f);
+        DrawTextLine(label, r, fmtBtn_, enabled ? PalText() : PalDim(), DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+    if (enabled) AddHit(r, kind, 0, (kind == HitKind::ButtonAdmin));
+}
+`;
+
+  const settingsUiCppPart3 = `
+void SettingsWindow::Render() {
+    EnsureResources();
+    if (!rt_ || !brush_) return;
+
+    hits_.clear();
+    thumbRect_ = D2D1::RectF(0, 0, 0, 0);
+    trackRect_ = D2D1::RectF(0, 0, 0, 0);
+
+    D2D1_SIZE_F sz = rt_->GetSize();
+    viewWidth_ = sz.width;
+    viewHeight_ = sz.height;
+
+    rt_->BeginDraw();
+    rt_->Clear(PalBg());
+
+    RenderHeader(viewWidth_, viewHeight_);
+    RenderTabBar(viewWidth_);
+
+    float bodyTop = HEADER_H + TAB_H;
+    float bodyBottom = viewHeight_ - FOOTER_H;
+    float bodyH = std::max(10.0f, bodyBottom - bodyTop);
+    float innerW = std::max(200.0f, viewWidth_ - PAD_X * 2.0f - 8.0f);
+
+    rt_->PushAxisAlignedClip(D2D1::RectF(0.0f, bodyTop, viewWidth_, bodyBottom), D2D1_ANTIALIAS_MODE_ALIASED);
+    D2D1_MATRIX_3X2_F prevTf;
+    rt_->GetTransform(&prevTf);
+    rt_->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -scrollY_));
+
+    float endY = bodyTop + 14.0f;
+    switch (activeTab_) {
+        case Tab::Design:   endY = RenderDesignTab(PAD_X, endY, innerW); break;
+        case Tab::Display:  endY = RenderDisplayTab(PAD_X, endY, innerW); break;
+        case Tab::Sensors:  endY = RenderSensorsTab(PAD_X, endY, innerW); break;
+        case Tab::Hardware: endY = RenderHardwareTab(PAD_X, endY, innerW); break;
+        case Tab::Limits:   endY = RenderLimitsTab(PAD_X, endY, innerW); break;
+    }
+
+    contentHeight_ = (endY - bodyTop) + 22.0f;
+    rt_->SetTransform(prevTf);
+    rt_->PopAxisAlignedClip();
+
+    // Scrollbar if needed
+    if (contentHeight_ > bodyH) {
+        ClampScroll();
+        float maxScroll = contentHeight_ - bodyH;
+        float tx = viewWidth_ - 9.0f;
+        trackRect_ = D2D1::RectF(tx, bodyTop + 6.0f, tx + 4.0f, bodyBottom - 6.0f);
+        float trackH = trackRect_.bottom - trackRect_.top;
+        float thumbH = std::max(34.0f, (bodyH / contentHeight_) * trackH);
+        float thumbY = trackRect_.top + (scrollY_ / std::max(1.0f, maxScroll)) * (trackH - thumbH);
+        thumbRect_ = D2D1::RectF(tx - 1.0f, thumbY, tx + 5.0f, thumbY + thumbH);
+        brush_->SetColor(Hex(0x1E293B, draggingThumb_ ? 0.95f : 0.7f));
+        rt_->FillRoundedRectangle(D2D1::RoundedRect(thumbRect_, 3.0f, 3.0f), brush_);
+    } else {
+        scrollY_ = 0.0f;
+    }
+
+    RenderFooter(viewWidth_, viewHeight_);
+
+    HRESULT hr = rt_->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET) {
+        DiscardResources();
+    }
+}
+
+void SettingsWindow::RenderHeader(float w, float) {
+    brush_->SetColor(Hex(0x06090F));
+    rt_->FillRectangle(D2D1::RectF(0, 0, w, HEADER_H), brush_);
+    brush_->SetColor(PalBorder());
+    rt_->DrawLine(D2D1::Point2F(0, HEADER_H - 0.5f), D2D1::Point2F(w, HEADER_H - 0.5f), brush_, 1.0f);
+
+    DrawTextLine(L"Einstellungen", D2D1::RectF(PAD_X, 8.0f, w - 130.0f, 28.0f), fmtTitle_, PalText());
+    DrawTextLine(L"Live-Vorschau · C++ Direct2D", D2D1::RectF(PAD_X, 27.0f, w - 130.0f, 44.0f), fmtSmall_, PalDim());
+
+    wchar_t resBuf[64] = {};
+    swprintf_s(resBuf, L"%d×%d", workingCfg_.width, workingCfg_.height);
+    DrawTextLine(resBuf, D2D1::RectF(w - 130.0f, 0.0f, w - PAD_X, HEADER_H), fmtMono_, PalMuted(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+}
+
+void SettingsWindow::RenderTabBar(float w) {
+    float top = HEADER_H;
+    brush_->SetColor(Hex(0x080C14));
+    rt_->FillRectangle(D2D1::RectF(0, top, w, top + TAB_H), brush_);
+    brush_->SetColor(PalBorder());
+    rt_->DrawLine(D2D1::Point2F(0, top + TAB_H - 0.5f), D2D1::Point2F(w, top + TAB_H - 0.5f), brush_, 1.0f);
+
+    const wchar_t* labels[5] = { L"Bild", L"Sensoren", L"Hardware", L"Design", L"Limits" };
+    float tabW = w / 5.0f;
+
+    for (int i = 0; i < 5; ++i) {
+        D2D1_RECT_F tr = D2D1::RectF(i * tabW, top, (i + 1) * tabW, top + TAB_H);
+        bool active = (static_cast<int>(activeTab_) == i);
+        bool hov = IsHovered(tr, false);
+        if (hov && !active) {
+            brush_->SetColor(Hex(0x111827, 0.65f));
+            rt_->FillRectangle(tr, brush_);
+        }
+        D2D1_COLOR_F col = active ? PalCyan() : (hov ? PalText() : PalMuted());
+
+        // Simple crisp geometric vector icon above each tab label
+        float cx = (tr.left + tr.right) * 0.5f;
+        float cy = top + 17.0f;
+        brush_->SetColor(col);
+        if (i == 0) {
+            rt_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 7.0f, cy - 5.0f, cx + 7.0f, cy + 4.0f), 1.5f, 1.5f), brush_, 1.3f);
+            rt_->DrawLine(D2D1::Point2F(cx - 3.5f, cy + 6.5f), D2D1::Point2F(cx + 3.5f, cy + 6.5f), brush_, 1.3f);
+        } else if (i == 1) {
+            for (int r = -1; r <= 1; ++r) {
+                float ly = cy + r * 4.2f;
+                rt_->DrawLine(D2D1::Point2F(cx - 6.5f, ly), D2D1::Point2F(cx + 6.5f, ly), brush_, 1.2f);
+                float kx = cx + (r == 0 ? 2.5f : (r < 0 ? -2.5f : -0.5f));
+                rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, ly), 1.8f, 1.8f), brush_);
+            }
+        } else if (i == 2) {
+            rt_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 5.0f, cy - 5.0f, cx + 5.0f, cy + 5.0f), 1.2f, 1.2f), brush_, 1.3f);
+            rt_->DrawRectangle(D2D1::RectF(cx - 2.2f, cy - 2.2f, cx + 2.2f, cy + 2.2f), brush_, 1.1f);
+            for (int p = -1; p <= 1; ++p) {
+                float o = p * 3.0f;
+                rt_->DrawLine(D2D1::Point2F(cx + o, cy - 7.5f), D2D1::Point2F(cx + o, cy - 5.0f), brush_, 1.1f);
+                rt_->DrawLine(D2D1::Point2F(cx + o, cy + 5.0f), D2D1::Point2F(cx + o, cy + 7.5f), brush_, 1.1f);
+                rt_->DrawLine(D2D1::Point2F(cx - 7.5f, cy + o), D2D1::Point2F(cx - 5.0f, cy + o), brush_, 1.1f);
+                rt_->DrawLine(D2D1::Point2F(cx + 5.0f, cy + o), D2D1::Point2F(cx + 7.5f, cy + o), brush_, 1.1f);
+            }
+        } else if (i == 3) {
+            rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 6.2f, 6.2f), brush_, 1.3f);
+            rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 2.4f, cy - 1.5f), 1.1f, 1.1f), brush_);
+            rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 2.0f, cy - 2.0f), 1.1f, 1.1f), brush_);
+            rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 1.2f, cy + 2.5f), 1.1f, 1.1f), brush_);
+        } else {
+            rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 1.0f), 6.2f, 6.2f), brush_, 1.3f);
+            rt_->DrawLine(D2D1::Point2F(cx, cy + 1.0f), D2D1::Point2F(cx + 3.5f, cy - 2.5f), brush_, 1.3f);
+        }
+
+        DrawTextLine(labels[i], D2D1::RectF(tr.left, top + 28.0f, tr.right, top + TAB_H - 4.0f), fmtTab_, col, DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        if (active) {
+            brush_->SetColor(PalCyan());
+            rt_->FillRectangle(D2D1::RectF(tr.left + 8.0f, top + TAB_H - 2.5f, tr.right - 8.0f, top + TAB_H), brush_);
+        }
+        AddHit(tr, HitKind::Tab, i, false);
+    }
+}
+
+void SettingsWindow::RenderFooter(float w, float h) {
+    float top = h - FOOTER_H;
+    brush_->SetColor(Hex(0x06090F));
+    rt_->FillRectangle(D2D1::RectF(0, top, w, h), brush_);
+    brush_->SetColor(PalBorder());
+    rt_->DrawLine(D2D1::Point2F(0, top + 0.5f), D2D1::Point2F(w, top + 0.5f), brush_, 1.0f);
+
+    float by = top + 14.0f;
+    float bh = 40.0f;
+    float avail = w - PAD_X * 2.0f;
+    float saveW = std::floor(avail * 0.48f);
+    float iniW = std::floor(avail * 0.24f);
+    float gap = 8.0f;
+    float cancelW = avail - saveW - iniW - gap * 2.0f;
+
+    D2D1_RECT_F rSave   = D2D1::RectF(PAD_X, by, PAD_X + saveW, by + bh);
+    D2D1_RECT_F rIni    = D2D1::RectF(rSave.right + gap, by, rSave.right + gap + iniW, by + bh);
+    D2D1_RECT_F rCancel = D2D1::RectF(rIni.right + gap, by, rIni.right + gap + cancelW, by + bh);
+
+    DrawActionButton(L"Speichern & Anwenden", rSave, true, true, IsHovered(rSave, false), HitKind::ButtonSave);
+    DrawActionButton(L"config.ini", rIni, false, true, IsHovered(rIni, false), HitKind::ButtonOpenIni);
+    DrawActionButton(L"Abbrechen", rCancel, false, true, IsHovered(rCancel, false), HitKind::ButtonCancel);
+}
+
+float SettingsWindow::RenderDesignTab(float x, float y, float w) {
+    DrawSectionTitle(L"Design-Stil", x, y, w);
+    y += 28.0f;
+
+    for (int i = 0; i < kStyleCount; ++i) {
+        const auto& s = kStyles[i];
+        bool active = (workingCfg_.designStyle == s.id);
+        D2D1_RECT_F r = D2D1::RectF(x, y, x + w, y + 58.0f);
+        bool hov = IsHovered(r, true);
+
+        DrawCard(r, active ? PalActiveBg() : (hov ? PalSurfaceHov() : PalSurface()),
+                 active ? PalCyan() : (hov ? PalBorderHov() : PalBorder()), 11.0f, active ? 1.4f : 1.0f);
+
+        DrawTextLine(s.name, D2D1::RectF(x + 14.0f, y + 9.0f, x + w - 74.0f, y + 30.0f), fmtBodyBold_, PalText());
+        DrawTextLine(s.subtitle, D2D1::RectF(x + 14.0f, y + 29.0f, x + w - 74.0f, y + 48.0f), fmtSmall_, PalMuted());
+
+        const auto& t = kThemes[s.themeIdx];
+        uint32_t sw[3] = { t.cardBg, t.gaugeAccent, t.fpsColor };
+        for (int k = 0; k < 3; ++k) {
+            float sx = x + w - 58.0f + k * 14.0f;
+            D2D1_RECT_F sr = D2D1::RectF(sx, y + 15.0f, sx + 10.0f, y + 43.0f);
+            brush_->SetColor(Hex(sw[k]));
+            rt_->FillRoundedRectangle(D2D1::RoundedRect(sr, 4.0f, 4.0f), brush_);
+            if (k == 0) {
+                brush_->SetColor(PalBorderHov());
+                rt_->DrawRoundedRectangle(D2D1::RoundedRect(sr, 4.0f, 4.0f), brush_, 0.9f);
+            }
+        }
+        AddHit(r, HitKind::StylePreset, i, true);
+        y += 66.0f;
+    }
+
+    y += 8.0f;
+    DrawSectionTitle(L"Layout-Modus", x, y, w);
+    y += 28.0f;
+    DrawSegmented2(L"Klassisch", L"Erweitert", workingCfg_.layoutMode == "classic", HitKind::LayoutMode, x, y, w);
+    y += 46.0f;
+    DrawTextLine(L"Erweitert ergänzt VRAM-Balken, GPU-Hotspot, Max-Temperaturen und Sparklines.",
+                 D2D1::RectF(x + 2.0f, y, x + w, y + 30.0f), fmtSmall_, PalDim(),
+                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    y += 40.0f;
+
+    DrawSectionTitle(L"Farbthema", x, y, w);
+    y += 28.0f;
+    int activeTheme = DetectThemeIndex(workingCfg_);
+    float gap = 8.0f;
+    float cardW = (w - gap) * 0.5f;
+    for (int i = 0; i < kThemeCount; ++i) {
+        int col = i % 2;
+        int row = i / 2;
+        float cx = x + col * (cardW + gap);
+        float cy = y + row * 48.0f;
+        D2D1_RECT_F r = D2D1::RectF(cx, cy, cx + cardW, cy + 40.0f);
+        bool active = (i == activeTheme);
+        bool hov = IsHovered(r, true);
+
+        DrawCard(r, active ? PalActiveBg() : (hov ? PalSurfaceHov() : PalSurface()),
+                 active ? PalCyan() : (hov ? PalBorderHov() : PalBorder()), 9.0f, active ? 1.3f : 1.0f);
+
+        const auto& t = kThemes[i];
+        uint32_t sw[3] = { t.cardBg, t.gaugeAccent, t.barGood };
+        for (int k = 0; k < 3; ++k) {
+            float sx = cx + 10.0f + k * 11.0f;
+            D2D1_RECT_F sr = D2D1::RectF(sx, cy + 10.0f, sx + 8.5f, cy + 30.0f);
+            brush_->SetColor(Hex(sw[k]));
+            rt_->FillRoundedRectangle(D2D1::RoundedRect(sr, 3.5f, 3.5f), brush_);
+            if (k == 0) {
+                brush_->SetColor(PalBorderHov());
+                rt_->DrawRoundedRectangle(D2D1::RoundedRect(sr, 3.5f, 3.5f), brush_, 0.8f);
+            }
+        }
+        DrawTextLine(t.name, D2D1::RectF(cx + 46.0f, cy, cx + cardW - 6.0f, cy + 40.0f), fmtBodyBold_,
+                     active ? PalText() : PalMuted());
+        AddHit(r, HitKind::ThemePreset, i, true);
+    }
+    y += ((kThemeCount + 1) / 2) * 48.0f + 12.0f;
+
+    DrawSectionTitle(L"Balken-Stil", x, y, w);
+    y += 28.0f;
+    int barIdx = (workingCfg_.barStyle == "flat") ? 1 : (workingCfg_.barStyle == "segmented" ? 2 : 0);
+    DrawSegmented3(L"Glossy", L"Flach", L"Segmente", barIdx, HitKind::BarStyle, x, y, w);
+    y += 52.0f;
+
+    DrawSectionTitle(L"Einzelfarben (Vorschau)", x, y, w);
+    y += 28.0f;
+    struct ColorPreview { const wchar_t* label; ColorRGB col; };
+    ColorPreview previews[4] = {
+        { L"Hintergrund", workingCfg_.background },
+        { L"Rahmen",      workingCfg_.cardBorder },
+        { L"Akzent",      workingCfg_.gaugeAccent },
+        { L"FPS / Signal",workingCfg_.fpsColor },
+    };
+    for (int i = 0; i < 4; ++i) {
+        int col = i % 2;
+        int row = i / 2;
+        float cx = x + col * (cardW + gap);
+        float cy = y + row * 50.0f;
+        D2D1_RECT_F r = D2D1::RectF(cx, cy, cx + cardW, cy + 42.0f);
+        DrawCard(r, PalSurface(), PalBorder(), 9.0f);
+        D2D1_RECT_F swR = D2D1::RectF(cx + 10.0f, cy + 10.0f, cx + 32.0f, cy + 32.0f);
+        brush_->SetColor(ToD2D(previews[i].col));
+        rt_->FillRoundedRectangle(D2D1::RoundedRect(swR, 5.0f, 5.0f), brush_);
+        brush_->SetColor(PalBorderHov());
+        rt_->DrawRoundedRectangle(D2D1::RoundedRect(swR, 5.0f, 5.0f), brush_, 0.9f);
+
+        DrawTextLine(previews[i].label, D2D1::RectF(cx + 40.0f, cy + 4.0f, cx + cardW - 6.0f, cy + 22.0f), fmtBodyBold_, PalText());
+        std::wstring hx = ToHexW(previews[i].col);
+        DrawTextLine(hx.c_str(), D2D1::RectF(cx + 40.0f, cy + 21.0f, cx + cardW - 6.0f, cy + 38.0f), fmtMono_, PalDim());
+    }
+    y += 108.0f;
+    return y;
+}
+
+float SettingsWindow::RenderDisplayTab(float x, float y, float w) {
+    DrawSectionTitle(L"Auflösung wählen", x, y, w);
+    y += 28.0f;
+
+    float gap = 8.0f;
+    float cardW = (w - gap) * 0.5f;
+    for (int i = 0; i < kResCount; ++i) {
+        int col = i % 2;
+        int row = i / 2;
+        float cx = x + col * (cardW + gap);
+        float cy = y + row * 54.0f;
+        D2D1_RECT_F r = D2D1::RectF(cx, cy, cx + cardW, cy + 46.0f);
+        bool active = (workingCfg_.width == kResPresets[i].w && workingCfg_.height == kResPresets[i].h);
+        bool hov = IsHovered(r, true);
+
+        DrawCard(r, active ? PalActiveBg() : (hov ? PalSurfaceHov() : PalSurface()),
+                 active ? PalCyan() : (hov ? PalBorderHov() : PalBorder()), 9.0f, active ? 1.3f : 1.0f);
+        DrawTextLine(kResPresets[i].name, D2D1::RectF(cx + 12.0f, cy + 5.0f, cx + cardW - 8.0f, cy + 24.0f), fmtBodyBold_, active ? PalText() : PalMuted());
+        DrawTextLine(kResPresets[i].sub, D2D1::RectF(cx + 12.0f, cy + 24.0f, cx + cardW - 8.0f, cy + 41.0f), fmtMono_, active ? PalCyan() : PalDim());
+        AddHit(r, HitKind::ResPreset, i, true);
+    }
+    y += ((kResCount + 1) / 2) * 54.0f + 12.0f;
+
+    DrawSectionTitle(L"Eigene Größe & Aktualisierung", x, y, w);
+    y += 26.0f;
+    DrawIntStepperRow(L"Breite (px)", &workingCfg_.width, 400, 7680, 10, L" px", x, y, w, 1); y += 38.0f;
+    DrawIntStepperRow(L"Höhe (px)", &workingCfg_.height, 240, 4320, 10, L" px", x, y, w, 2); y += 38.0f;
+    DrawIntStepperRow(L"Update-Rate", &workingCfg_.refreshMs, 250, 5000, 250, L" ms", x, y, w, 3); y += 44.0f;
+
+    DrawSectionTitle(L"Skalierung", x, y, w);
+    y += 28.0f;
+    DrawSegmented2(L"Einpassen", L"Strecken", workingCfg_.scaleMode != "stretch", HitKind::ScaleMode, x, y, w);
+    y += 50.0f;
+
+    DrawSectionTitle(L"Fenster & Windows-Integration", x, y, w);
+    y += 26.0f;
+    auto sw = [&](const wchar_t* lbl, bool* ptr) {
+        DrawSwitchRow(lbl, ptr, x, y, w, IsHovered(D2D1::RectF(x, y, x + w, y + 34.0f), true));
+        y += 35.0f;
+    };
+    sw(L"Rahmenloses Fenster", &workingCfg_.borderless);
+    sw(L"Immer im Vordergrund (F12)", &workingCfg_.alwaysOnTop);
+    sw(L"Vollbild beim Speichern (F11)", &workingCfg_.fullscreen);
+    sw(L"Sekunden anzeigen", &workingCfg_.showSeconds);
+    sw(L"IP-Adresse verbergen", &workingCfg_.hideIp);
+    sw(L"Pos. & Monitor merken", &workingCfg_.rememberPosition);
+    sw(L"Tray-Icon aktivieren", &workingCfg_.enableTrayIcon);
+    sw(L"In Tray schließen", &workingCfg_.closeToTray);
+    sw(L"Autostart mit Windows", &workingCfg_.autostart);
+    sw(L"Mini-Overlay (F10)", &workingCfg_.miniOverlay);
+    sw(L"Admin beim Start", &workingCfg_.requireAdmin);
+    return y + 8.0f;
+}
+`;
+
+  const settingsUiCppPart4 = `
+float SettingsWindow::RenderSensorsTab(float x, float y, float w) {
+    auto sw = [&](const wchar_t* lbl, bool* ptr) {
+        DrawSwitchRow(lbl, ptr, x, y, w, IsHovered(D2D1::RectF(x, y, x + w, y + 34.0f), true));
+        y += 35.0f;
+    };
+
+    DrawSectionTitle(L"Karten anzeigen", x, y, w);
+    y += 26.0f;
+    sw(L"Uhr / Mainboard", &workingCfg_.showClockCard);
+    sw(L"FPS / Monitor", &workingCfg_.showFpsCard);
+    sw(L"CPU-Karte", &workingCfg_.showCpuCard);
+    sw(L"GPU-Karte", &workingCfg_.showGpuCard);
+    sw(L"RAM-Karte", &workingCfg_.showRamCard);
+    sw(L"Netzwerk-Karte", &workingCfg_.showNetworkCard);
+    sw(L"Speicher-Karte", &workingCfg_.showStorageCard);
+    y += 10.0f;
+
+    DrawSectionTitle(L"Einzelwerte / Sensoren", x, y, w);
+    y += 26.0f;
+    sw(L"Datum", &workingCfg_.showClockDate);
+    sw(L"Lautstärke", &workingCfg_.showVolume);
+    sw(L"Mainboard-Name", &workingCfg_.showMotherboard);
+    sw(L"Mainboard-Temp", &workingCfg_.showBoardTemp);
+    sw(L"FPS-Graph", &workingCfg_.showFpsGraph);
+    sw(L"Monitor Hz", &workingCfg_.showMonitorHz);
+    sw(L"VRAM (oben MB)", &workingCfg_.showVramTop);
+    sw(L"VRAM-Balken GPU", &workingCfg_.showVramBar);
+    sw(L"CPU Watt", &workingCfg_.showCpuPower);
+    sw(L"CPU Temp", &workingCfg_.showCpuTemp);
+    sw(L"CPU Takt", &workingCfg_.showCpuClock);
+    sw(L"CPU Lüfter", &workingCfg_.showCpuFan);
+    sw(L"GPU Watt", &workingCfg_.showGpuPower);
+    sw(L"GPU Temp", &workingCfg_.showGpuTemp);
+    sw(L"GPU Takt", &workingCfg_.showGpuClock);
+    sw(L"GPU Lüfter", &workingCfg_.showGpuFan);
+    sw(L"GPU Lüfter %", &workingCfg_.showGpuFanPct);
+    sw(L"Temp-Verlauf (Sparkline)", &workingCfg_.showTempSparkline);
+    sw(L"Max / Hotspot", &workingCfg_.showPeakValues);
+    sw(L"RAM Typ (DDR)", &workingCfg_.showRamSpec);
+    sw(L"RAM Belegt / Frei", &workingCfg_.showRamUsedFree);
+    sw(L"IP-Adresse", &workingCfg_.showNetIp);
+    sw(L"Download / Upload", &workingCfg_.showNetDown);
+    sw(L"Netzwerk-Sparkline", &workingCfg_.showNetSparkline);
+    sw(L"Laufwerksnamen", &workingCfg_.showDriveNames);
+    sw(L"Laufwerkstemperaturen", &workingCfg_.showDriveTemps);
+    sw(L"Speicher R/W MB/s", &workingCfg_.showDriveIo);
+    y += 10.0f;
+
+    DrawSectionTitle(L"Erkannte Laufwerke", x, y, w);
+    y += 26.0f;
+    if (snapshot_.drives.empty()) {
+        DrawTextLine(L"Noch keine Laufwerke erkannt.", D2D1::RectF(x + 4.0f, y, x + w, y + 26.0f), fmtSmall_, PalDim());
+        y += 30.0f;
+    } else {
+        for (size_t i = 0; i < snapshot_.drives.size() && i < 16; ++i) {
+            const auto& d = snapshot_.drives[i];
+            std::wstring title = d.label;
+            if (!d.volumeName.empty()) title += L" · " + d.volumeName;
+            bool hov = IsHovered(D2D1::RectF(x, y, x + w, y + 34.0f), true);
+            DrawDriveRow(d.label, title, x, y, w, hov);
+            y += 35.0f;
+        }
+    }
+    return y + 8.0f;
+}
+
+float SettingsWindow::RenderHardwareTab(float x, float y, float w) {
+    auto sw = [&](const wchar_t* lbl, bool* ptr) {
+        DrawSwitchRow(lbl, ptr, x, y, w, IsHovered(D2D1::RectF(x, y, x + w, y + 34.0f), true));
+        y += 35.0f;
+    };
+
+    DrawSectionTitle(L"Hardware-Erkennung & Bridge", x, y, w);
+    y += 26.0f;
+    sw(L"Hardware auto-erkennen", &workingCfg_.autoDetect);
+    sw(L"LibreHardwareMonitor nutzen", &workingCfg_.lhmHttpEnabled);
+    y += 10.0f;
+
+    DrawSectionTitle(L"Parameter", x, y, w);
+    y += 26.0f;
+    DrawIntStepperRow(L"LHM Port", &workingCfg_.lhmPort, 1, 65535, 1, L"", x, y, w, 10); y += 38.0f;
+    DrawIntStepperRow(L"Update (ms)", &workingCfg_.refreshMs, 250, 5000, 250, L" ms", x, y, w, 11); y += 38.0f;
+    DrawFloatStepperRow(L"GPU Max-Fan", &workingCfg_.gpuMaxFanRpm, 500.0f, 8000.0f, 100.0f, L"%.0f RPM", x, y, w); y += 46.0f;
+
+    DrawCard(D2D1::RectF(x, y, x + w, y + 66.0f), PalSurface(), PalBorder(), 10.0f);
+    DrawTextLine(L"Hinweis: Für exakte CPU/GPU/Hotspot-Temperaturen & Lüfter-RPM", D2D1::RectF(x + 12.0f, y + 8.0f, x + w - 12.0f, y + 28.0f), fmtSmall_, PalMuted());
+    DrawTextLine(L"LibreHardwareMonitor starten → Remote Web Server aktivieren.", D2D1::RectF(x + 12.0f, y + 28.0f, x + w - 12.0f, y + 54.0f), fmtSmall_, PalDim());
+    y += 80.0f;
+
+    DrawSectionTitle(L"System & Berechtigungen", x, y, w);
+    y += 28.0f;
+    D2D1_RECT_F rAdmin = D2D1::RectF(x, y, x + w, y + 40.0f);
+    DrawActionButton(isAdmin_ ? L"Administrator-Rechte aktiv" : L"Als Admin neu starten",
+                     rAdmin, false, !isAdmin_, IsHovered(rAdmin, true), HitKind::ButtonAdmin);
+    y += 52.0f;
+    return y;
+}
+
+float SettingsWindow::RenderLimitsTab(float x, float y, float w) {
+    DrawSectionTitle(L"Schwellenwerte (Farbwechsel)", x, y, w);
+    y += 26.0f;
+    DrawFloatStepperRow(L"Temp Warnung", &workingCfg_.tempWarnC, 30.0f, 105.0f, 1.0f, L"%.0f °C", x, y, w); y += 38.0f;
+    DrawFloatStepperRow(L"Temp Kritisch", &workingCfg_.tempCritC, 40.0f, 115.0f, 1.0f, L"%.0f °C", x, y, w); y += 38.0f;
+    DrawFloatStepperRow(L"Last Warnung", &workingCfg_.loadWarnPct, 10.0f, 99.0f, 1.0f, L"%.0f %%", x, y, w); y += 38.0f;
+    DrawFloatStepperRow(L"Last Kritisch", &workingCfg_.loadCritPct, 20.0f, 100.0f, 1.0f, L"%.0f %%", x, y, w); y += 38.0f;
+    DrawFloatStepperRow(L"Lüfter Warnung", &workingCfg_.fanWarnRpm, 300.0f, 8000.0f, 100.0f, L"%.0f RPM", x, y, w); y += 38.0f;
+    DrawFloatStepperRow(L"Lüfter Kritisch", &workingCfg_.fanCritRpm, 500.0f, 10000.0f, 100.0f, L"%.0f RPM", x, y, w); y += 48.0f;
+
+    DrawSectionTitle(L"Geometrie & Typografie", x, y, w);
+    y += 26.0f;
+    DrawFloatStepperRow(L"Kartenradius", &workingCfg_.cardRadius, 0.0f, 32.0f, 1.0f, L"%.0f px", x, y, w); y += 38.0f;
+    DrawFloatStepperRow(L"Rahmenbreite", &workingCfg_.borderWidth, 0.5f, 4.0f, 0.5f, L"%.1f px", x, y, w); y += 38.0f;
+    DrawFloatStepperRow(L"Abstand (Scale)", &workingCfg_.paddingScale, 0.6f, 1.5f, 0.05f, L"%.2f×", x, y, w); y += 38.0f;
+    DrawFloatStepperRow(L"Schriftgröße", &workingCfg_.fontScale, 0.75f, 1.4f, 0.05f, L"%.2f×", x, y, w); y += 44.0f;
+    return y;
+}
+
+void SettingsWindow::NotifyLiveApply() {
+    if (callbacks_.onApply) {
+        callbacks_.onApply(workingCfg_, true);
+    }
+}
+
+void SettingsWindow::BeginInlineEdit(const HitItem& item) {
+    if (!item.intPtr || !hwnd_) return;
+    CommitInlineEdit(true);
+
+    float screenTop = item.rect.top - (item.scrollable ? scrollY_ : 0.0f);
+    int ex = static_cast<int>(item.rect.left) + 2;
+    int ey = static_cast<int>(screenTop) + 2;
+    int ew = static_cast<int>(item.rect.right - item.rect.left) - 4;
+    int eh = static_cast<int>(item.rect.bottom - item.rect.top) - 4;
+
+    wchar_t buf[32] = {};
+    swprintf_s(buf, L"%d", *item.intPtr);
+
+    editHwnd_ = CreateWindowExW(
+        0, L"EDIT", buf,
+        WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER | ES_AUTOHSCROLL,
+        ex, ey, ew, eh,
+        hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_INLINE_EDIT)),
+        GetModuleHandleW(nullptr), nullptr
+    );
+    if (!editHwnd_) return;
+
+    if (!editFont_) {
+        editFont_ = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
+    }
+    SendMessageW(editHwnd_, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
+    SendMessageW(editHwnd_, EM_SETSEL, 0, -1);
+    SetFocus(editHwnd_);
+
+    editTargetInt_ = item.intPtr;
+    editMinInt_ = item.minInt;
+    editMaxInt_ = item.maxInt;
+    editActive_ = true;
+}
+
+void SettingsWindow::CommitInlineEdit(bool apply) {
+    if (!editActive_) return;
+    editActive_ = false;
+    HWND eh = editHwnd_;
+    editHwnd_ = nullptr;
+    int* target = editTargetInt_;
+    editTargetInt_ = nullptr;
+
+    if (eh) {
+        if (apply && target) {
+            wchar_t buf[64] = {};
+            GetWindowTextW(eh, buf, 64);
+            try {
+                int v = std::stoi(buf);
+                *target = std::max(editMinInt_, std::min(editMaxInt_, v));
+                NotifyLiveApply();
+            } catch (...) {}
+        }
+        DestroyWindow(eh);
+    }
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void SettingsWindow::HandleClick(float x, float y) {
+    int idx = HitIndexAt(x, y);
+    if (idx < 0) return;
+    HitItem item = hits_[idx];
+
+    switch (item.kind) {
+        case HitKind::Tab:
+            activeTab_ = static_cast<Tab>(item.id);
+            scrollY_ = 0.0f;
+            break;
+        case HitKind::StylePreset:
+            ApplyStyle(workingCfg_, item.id);
+            NotifyLiveApply();
+            break;
+        case HitKind::ThemePreset:
+            ApplyTheme(workingCfg_, item.id);
+            NotifyLiveApply();
+            break;
+        case HitKind::LayoutMode:
+            workingCfg_.layoutMode = (item.id == 0) ? "classic" : "enhanced";
+            NotifyLiveApply();
+            break;
+        case HitKind::BarStyle:
+            workingCfg_.barStyle = (item.id == 1) ? "flat" : (item.id == 2 ? "segmented" : "glossy");
+            NotifyLiveApply();
+            break;
+        case HitKind::ScaleMode:
+            workingCfg_.scaleMode = (item.id == 1) ? "stretch" : "fit";
+            NotifyLiveApply();
+            break;
+        case HitKind::ResPreset:
+            if (item.id >= 0 && item.id < kResCount) {
+                workingCfg_.width = kResPresets[item.id].w;
+                workingCfg_.height = kResPresets[item.id].h;
+            }
+            break;
+        case HitKind::ToggleBool:
+            if (item.boolPtr) {
+                *item.boolPtr = !(*item.boolPtr);
+                if (item.boolPtr == &workingCfg_.showNetDown) {
+                    workingCfg_.showNetUp = workingCfg_.showNetDown;
+                }
+                NotifyLiveApply();
+            }
+            break;
+        case HitKind::ToggleDrive: {
+            auto norm = [](std::wstring s) {
+                std::wstring out;
+                for (wchar_t ch : s) {
+                    if (ch == L'\\\\' || ch == L'/' || ch == L' ' || ch == L'\\t') continue;
+                    out.push_back(static_cast<wchar_t>(std::towupper(ch)));
+                }
+                return out;
+            };
+            std::wstring target = norm(item.driveLabel);
+            bool currentlyHidden = IsDriveHidden(workingCfg_, item.driveLabel);
+            std::vector<std::wstring> keep;
+            std::wstringstream ss(workingCfg_.hiddenDrives);
+            std::wstring tok;
+            while (std::getline(ss, tok, L',')) {
+                std::wstring n = norm(tok);
+                if (n.empty()) continue;
+                if (currentlyHidden && n == target) continue;
+                keep.push_back(n);
+            }
+            if (!currentlyHidden && !target.empty()) keep.push_back(target);
+            std::wstring joined;
+            for (size_t i = 0; i < keep.size(); ++i) {
+                if (i > 0) joined += L",";
+                joined += keep[i];
+            }
+            workingCfg_.hiddenDrives = joined;
+            NotifyLiveApply();
+            break;
+        }
+        case HitKind::StepInt:
+            if (item.intPtr) {
+                *item.intPtr = std::max(item.minInt, std::min(item.maxInt, *item.intPtr + item.delta));
+                NotifyLiveApply();
+            }
+            break;
+        case HitKind::StepFloat:
+            if (item.floatPtr) {
+                float v = *item.floatPtr + item.stepFloat * static_cast<float>(item.delta);
+                *item.floatPtr = std::max(item.minFloat, std::min(item.maxFloat, v));
+                NotifyLiveApply();
+            }
+            break;
+        case HitKind::EditInt:
+            BeginInlineEdit(item);
+            return;
+        case HitKind::ButtonSave:
+            SaveAndClose();
+            return;
+        case HitKind::ButtonOpenIni:
+            if (callbacks_.onOpenIni) callbacks_.onOpenIni();
+            break;
+        case HitKind::ButtonAdmin:
+            if (callbacks_.onRelaunchAdmin) callbacks_.onRelaunchAdmin();
+            return;
+        case HitKind::ButtonCancel:
+            CancelAndClose();
+            return;
+        case HitKind::ScrollbarThumb:
+            break;
+    }
+
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void SettingsWindow::SaveAndClose() {
+    saved_ = true;
+    auto cb = callbacks_.onApply;
+    MonitorConfig finalCfg = workingCfg_;
+    Close();
+    if (cb) cb(finalCfg, false);
+}
+
+void SettingsWindow::CancelAndClose() {
+    saved_ = false;
+    Close();
+}
+`;
+
+  const settingsUiCpp = settingsUiCppPart1 + settingsUiCppPart2 + settingsUiCppPart3 + settingsUiCppPart4;
+
   const mainCpp = `#include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
@@ -3792,6 +5778,7 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
 #include "config.h"
 #include "telemetry.h"
 #include "renderer.h"
+#include "settings_ui.h"
 
 namespace {
     constexpr UINT WM_TELEMETRY_READY = WM_APP + 1;
@@ -3813,81 +5800,12 @@ namespace {
     constexpr UINT IDM_ADMIN = 1016;
     constexpr UINT IDM_EXIT = 1019;
 
-    // Steuer-IDs fuer den nativen Einstellungen-Dialog
-    constexpr int IDC_PRESET = 2001;
-    constexpr int IDC_WIDTH = 2002;
-    constexpr int IDC_HEIGHT = 2003;
-    constexpr int IDC_SCALE = 2004;
-    constexpr int IDC_LAYOUT = 2005;
-    constexpr int IDC_BARSTYLE = 2006;
-    constexpr int IDC_THEME = 2007;
-    constexpr int IDC_REFRESH = 2008;
-    constexpr int IDC_LHM_PORT = 2009;
-    constexpr int IDC_GPU_MAXFAN = 2010;
-    constexpr int IDC_BORDERLESS = 2020;
-    constexpr int IDC_TOPMOST = 2021;
-    constexpr int IDC_FULLSCREEN = 2022;
-    constexpr int IDC_AUTODETECT = 2023;
-    constexpr int IDC_LHM_ENABLE = 2024;
-    constexpr int IDC_SHOW_VRAM = 2025;
-    constexpr int IDC_SHOW_FPSGRAPH = 2026;
-    constexpr int IDC_SHOW_SECONDS = 2027;
-    constexpr int IDC_HIDE_IP = 2028;
-    constexpr int IDC_W_REMEMBER = 2030;
-    constexpr int IDC_W_TRAY = 2031;
-    constexpr int IDC_W_CLOSETRAY = 2032;
-    constexpr int IDC_W_AUTOSTART = 2033;
-    constexpr int IDC_W_MINI = 2034;
-    constexpr int IDC_W_ADMIN = 2035;
-    constexpr int IDC_BTN_ADMIN = 2036;
-
-    // Anzeige auswaehlen: Karten & Einzelsensoren
-    constexpr int IDC_MOD_CLOCK = 2101;
-    constexpr int IDC_MOD_FPS = 2102;
-    constexpr int IDC_MOD_CPU = 2103;
-    constexpr int IDC_MOD_GPU = 2104;
-    constexpr int IDC_MOD_RAM = 2105;
-    constexpr int IDC_MOD_NET = 2106;
-    constexpr int IDC_MOD_STORAGE = 2107;
-
-    constexpr int IDC_S_DATE = 2110;
-    constexpr int IDC_S_VOLUME = 2111;
-    constexpr int IDC_S_MB = 2112;
-    constexpr int IDC_S_MBTEMP = 2113;
-    constexpr int IDC_S_HZ = 2114;
-    constexpr int IDC_S_VRAMTOP = 2115;
-    constexpr int IDC_S_CPUPWR = 2116;
-    constexpr int IDC_S_CPUTEMP = 2117;
-    constexpr int IDC_S_CPUCLK = 2118;
-    constexpr int IDC_S_CPUFAN = 2119;
-    constexpr int IDC_S_GPUPWR = 2120;
-    constexpr int IDC_S_GPUTEMP = 2121;
-    constexpr int IDC_S_GPUCLK = 2122;
-    constexpr int IDC_S_GPUFAN = 2123;
-    constexpr int IDC_S_PEAK = 2124;
-    constexpr int IDC_S_RAMSPEC = 2125;
-    constexpr int IDC_S_RAMDET = 2126;
-    constexpr int IDC_S_NETIP = 2127;
-    constexpr int IDC_S_NETDOWN = 2128;
-    constexpr int IDC_S_NETUP = 2129;
-    constexpr int IDC_S_NETSPARK = 2130;
-    constexpr int IDC_S_DRIVENAMES = 2131;
-    constexpr int IDC_S_DRIVETEMPS = 2132;
-    constexpr int IDC_S_DRIVEIO = 2133;
-    constexpr int IDC_S_GPUFANPCT = 2134;
-    constexpr int IDC_S_TEMPSPARK = 2135;
-    constexpr int IDC_DRIVE_BASE = 2200; // Bis zu 16 erkannte Laufwerke
-
-    constexpr int IDC_SAVE = 2050;
-    constexpr int IDC_OPEN_INI = 2051;
-    constexpr int IDC_CANCEL = 2052;
-
     MonitorConfig g_cfg;
     TelemetrySnapshot g_snapshot;
     SensorRenderer g_renderer;
+    SettingsWindow g_settingsWin;
     WINDOWPLACEMENT g_prevPlacement = { sizeof(WINDOWPLACEMENT) };
     bool g_isFullscreen = false;
-    bool g_settingsOpen = false;
     bool g_trackingMouse = false;
     bool g_gearHover = false;
     bool g_inMoveSize = false;
@@ -3898,7 +5816,6 @@ namespace {
     NOTIFYICONDATAW g_nid{};
     std::wstring g_iniPath;
     HWND g_mainHwnd = nullptr;
-    HFONT g_dlgFont = nullptr;
 
     // Eigener Hintergrund-Thread fuer Telemetrie -> UI-Thread blockiert NIEMALS beim Verschieben!
     std::mutex g_cfgMutex;
@@ -3946,60 +5863,12 @@ namespace {
         if (SUCCEEDED(hrCom)) CoUninitialize();
     }
 
-    struct ResPreset { const wchar_t* label; int w; int h; };
-    const ResPreset kResPresets[] = {
-        { L"1920 x 1080 (Full HD)", 1920, 1080 },
-        { L"2560 x 1440 (QHD)", 2560, 1440 },
-        { L"3840 x 2160 (4K UHD)", 3840, 2160 },
-        { L"1280 x 720 (HD)", 1280, 720 },
-        { L"1024 x 600 (Sensor-Panel)", 1024, 600 },
-        { L"800 x 480 (Mini-LCD)", 800, 480 },
-        { L"1920 x 480 (Ultrawide)", 1920, 480 },
-        { L"480 x 800 (Hochformat)", 480, 800 },
-    };
-
     std::wstring GetExeDir() {
         wchar_t path[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, path, MAX_PATH);
         std::wstring s(path);
         size_t pos = s.find_last_of(L"\\\\/");
         return pos != std::wstring::npos ? s.substr(0, pos) : L".";
-    }
-
-    void ApplyThemePreset(MonitorConfig& cfg, int idx) {
-        if (idx == 1) { // Cyber Cyan
-            cfg.background = {0.016f, 0.031f, 0.051f};
-            cfg.cardBg = {0.031f, 0.055f, 0.086f};
-            cfg.cardBorder = {0.106f, 0.251f, 0.341f};
-            cfg.gaugeAccent = {0.000f, 0.898f, 1.000f};
-            cfg.fpsColor = {0.000f, 0.898f, 1.000f};
-            cfg.barGood = {0.000f, 0.835f, 0.620f};
-            cfg.netDown = {0.000f, 0.898f, 1.000f};
-        } else if (idx == 2) { // Matrix Gruen
-            cfg.background = {0.012f, 0.027f, 0.016f};
-            cfg.cardBg = {0.024f, 0.051f, 0.031f};
-            cfg.cardBorder = {0.098f, 0.251f, 0.145f};
-            cfg.gaugeAccent = {0.133f, 0.773f, 0.369f};
-            cfg.fpsColor = {0.290f, 0.871f, 0.502f};
-            cfg.barGood = {0.133f, 0.773f, 0.369f};
-            cfg.netDown = {0.290f, 0.871f, 0.502f};
-        } else if (idx == 3) { // Crimson
-            cfg.background = {0.039f, 0.016f, 0.020f};
-            cfg.cardBg = {0.071f, 0.027f, 0.035f};
-            cfg.cardBorder = {0.298f, 0.114f, 0.145f};
-            cfg.gaugeAccent = {0.957f, 0.247f, 0.369f};
-            cfg.fpsColor = {0.984f, 0.443f, 0.522f};
-            cfg.barGood = {0.220f, 0.741f, 0.973f};
-            cfg.netDown = {0.984f, 0.443f, 0.522f};
-        } else if (idx == 0) { // Standard Dunkel
-            cfg.background = {0.000f, 0.000f, 0.000f};
-            cfg.cardBg = {0.016f, 0.020f, 0.027f};
-            cfg.cardBorder = {0.212f, 0.224f, 0.247f};
-            cfg.gaugeAccent = {0.039f, 0.671f, 0.878f};
-            cfg.fpsColor = {0.961f, 0.961f, 0.000f};
-            cfg.barGood = {0.000f, 0.824f, 0.000f};
-            cfg.netDown = {0.000f, 0.824f, 0.000f};
-        }
     }
 
     bool IsRunningAsAdmin() {
@@ -4156,378 +6025,69 @@ namespace {
         }
     }
 
-    void SetCtrlTextInt(HWND dlg, int id, int val) {
-        wchar_t buf[32] = {};
-        swprintf_s(buf, L"%d", val);
-        SetDlgItemTextW(dlg, id, buf);
-    }
-
-    int GetCtrlInt(HWND dlg, int id, int fallback) {
-        wchar_t buf[64] = {};
-        GetDlgItemTextW(dlg, id, buf, 64);
-        try { return std::stoi(buf); } catch (...) { return fallback; }
-    }
-
-    HWND MakeCtrl(HWND parent, const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
-        HWND hCtrl = CreateWindowExW(
-            (wcscmp(cls, L"EDIT") == 0) ? WS_EX_CLIENTEDGE : 0,
-            cls, text, WS_CHILD | WS_VISIBLE | style,
-            x, y, w, h, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
-            GetModuleHandleW(nullptr), nullptr
-        );
-        if (g_dlgFont) SendMessageW(hCtrl, WM_SETFONT, reinterpret_cast<WPARAM>(g_dlgFont), TRUE);
-        return hCtrl;
-    }
-
-    LRESULT CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
-        switch (msg) {
-            case WM_CREATE: {
-                int y = 16;
-                MakeCtrl(dlg, L"STATIC", L"Auflösung-Vorlage:", 0, 18, y + 3, 150, 22, 0);
-                HWND cbPreset = MakeCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 175, y, 250, 220, IDC_PRESET);
-                int selPreset = -1;
-                for (int i = 0; i < static_cast<int>(sizeof(kResPresets) / sizeof(kResPresets[0])); ++i) {
-                    SendMessageW(cbPreset, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(kResPresets[i].label));
-                    if (kResPresets[i].w == g_cfg.width && kResPresets[i].h == g_cfg.height) selPreset = i;
-                }
-                SendMessageW(cbPreset, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Benutzerdefiniert"));
-                SendMessageW(cbPreset, CB_SETCURSEL, static_cast<WPARAM>(selPreset >= 0 ? selPreset : static_cast<int>(sizeof(kResPresets) / sizeof(kResPresets[0]))), 0);
-                y += 34;
-
-                MakeCtrl(dlg, L"STATIC", L"Breite x Höhe (px):", 0, 18, y + 3, 150, 22, 0);
-                MakeCtrl(dlg, L"EDIT", L"", ES_NUMBER | ES_AUTOHSCROLL, 175, y, 100, 24, IDC_WIDTH);
-                MakeCtrl(dlg, L"STATIC", L"x", SS_CENTER, 280, y + 3, 20, 22, 0);
-                MakeCtrl(dlg, L"EDIT", L"", ES_NUMBER | ES_AUTOHSCROLL, 305, y, 100, 24, IDC_HEIGHT);
-                SetCtrlTextInt(dlg, IDC_WIDTH, g_cfg.width);
-                SetCtrlTextInt(dlg, IDC_HEIGHT, g_cfg.height);
-                y += 34;
-
-                MakeCtrl(dlg, L"STATIC", L"Skalierung:", 0, 18, y + 3, 150, 22, 0);
-                HWND cbScale = MakeCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWNLIST, 175, y, 250, 120, IDC_SCALE);
-                SendMessageW(cbScale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Einpassen (Seitenverhältnis)"));
-                SendMessageW(cbScale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Flächenfüllend (Strecken)"));
-                SendMessageW(cbScale, CB_SETCURSEL, g_cfg.scaleMode == "stretch" ? 1 : 0, 0);
-                y += 34;
-
-                MakeCtrl(dlg, L"STATIC", L"Layout-Modus:", 0, 18, y + 3, 150, 22, 0);
-                HWND cbLayout = MakeCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWNLIST, 175, y, 250, 120, IDC_LAYOUT);
-                SendMessageW(cbLayout, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Erweitert (mit VRAM & Sparkline)"));
-                SendMessageW(cbLayout, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Klassisch"));
-                SendMessageW(cbLayout, CB_SETCURSEL, g_cfg.layoutMode == "classic" ? 1 : 0, 0);
-                y += 34;
-
-                MakeCtrl(dlg, L"STATIC", L"Balken-Stil:", 0, 18, y + 3, 150, 22, 0);
-                HWND cbBar = MakeCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWNLIST, 175, y, 250, 120, IDC_BARSTYLE);
-                SendMessageW(cbBar, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Glanz (Glossy)"));
-                SendMessageW(cbBar, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Flach (Flat)"));
-                SendMessageW(cbBar, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Segmente (LED)"));
-                int barIdx = (g_cfg.barStyle == "flat") ? 1 : (g_cfg.barStyle == "segmented" ? 2 : 0);
-                SendMessageW(cbBar, CB_SETCURSEL, barIdx, 0);
-                y += 34;
-
-                MakeCtrl(dlg, L"STATIC", L"Farbschema:", 0, 18, y + 3, 150, 22, 0);
-                HWND cbTheme = MakeCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWNLIST, 175, y, 250, 140, IDC_THEME);
-                SendMessageW(cbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"(Aktuell behalten)"));
-                SendMessageW(cbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Standard Dunkel"));
-                SendMessageW(cbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Cyber Cyan"));
-                SendMessageW(cbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Matrix Grün"));
-                SendMessageW(cbTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Crimson Rot"));
-                SendMessageW(cbTheme, CB_SETCURSEL, 0, 0);
-                y += 38;
-
-                // Kontrollkaestchen linke Spalte (Fenster & System)
-                auto addChk = [&](const wchar_t* label, int id, int x, int yy, int w, bool checked) {
-                    HWND c = MakeCtrl(dlg, L"BUTTON", label, BS_AUTOCHECKBOX, x, yy, w, 22, id);
-                    SendMessageW(c, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
-                };
-                addChk(L"Rahmenloses Fenster", IDC_BORDERLESS, 18, y, 200, g_cfg.borderless);
-                addChk(L"Immer im Vordergrund", IDC_TOPMOST, 226, y, 200, g_cfg.alwaysOnTop); y += 25;
-                addChk(L"Vollbild beim Speichern", IDC_FULLSCREEN, 18, y, 200, g_isFullscreen);
-                addChk(L"Hardware auto-erkennen", IDC_AUTODETECT, 226, y, 200, g_cfg.autoDetect); y += 25;
-                addChk(L"Sekunden anzeigen", IDC_SHOW_SECONDS, 18, y, 200, g_cfg.showSeconds);
-                addChk(L"IP-Adresse verbergen", IDC_HIDE_IP, 226, y, 200, g_cfg.hideIp); y += 25;
-                addChk(L"LibreHardwareMonitor nutzen", IDC_LHM_ENABLE, 18, y, 250, g_cfg.lhmHttpEnabled); y += 30;
-
-                MakeCtrl(dlg, L"STATIC", L"LHM Port:", 0, 18, y + 3, 80, 22, 0);
-                MakeCtrl(dlg, L"EDIT", L"", ES_NUMBER, 98, y, 76, 24, IDC_LHM_PORT);
-                SetCtrlTextInt(dlg, IDC_LHM_PORT, g_cfg.lhmPort);
-
-                MakeCtrl(dlg, L"STATIC", L"Update (ms):", 0, 198, y + 3, 95, 22, 0);
-                MakeCtrl(dlg, L"EDIT", L"", ES_NUMBER, 295, y, 100, 24, IDC_REFRESH);
-                SetCtrlTextInt(dlg, IDC_REFRESH, g_cfg.refreshMs);
-                y += 30;
-
-                MakeCtrl(dlg, L"STATIC", L"GPU Max-Fan (RPM):", 0, 18, y + 3, 150, 22, 0);
-                MakeCtrl(dlg, L"EDIT", L"", ES_NUMBER, 175, y, 100, 24, IDC_GPU_MAXFAN);
-                SetCtrlTextInt(dlg, IDC_GPU_MAXFAN, static_cast<int>(g_cfg.gpuMaxFanRpm));
-                y += 32;
-
-                MakeCtrl(dlg, L"BUTTON", L"Windows-Integration", BS_GROUPBOX, 18, y, 408, 108, 0);
-                addChk(L"Pos. & Monitor merken", IDC_W_REMEMBER, 30, y + 22, 185, g_cfg.rememberPosition);
-                addChk(L"Tray-Icon aktivieren", IDC_W_TRAY, 226, y + 22, 185, g_cfg.enableTrayIcon);
-                addChk(L"In Tray schließen", IDC_W_CLOSETRAY, 30, y + 46, 185, g_cfg.closeToTray);
-                addChk(L"Autostart (Windows)", IDC_W_AUTOSTART, 226, y + 46, 185, g_cfg.autostart);
-                addChk(L"Mini-Overlay (F10)", IDC_W_MINI, 30, y + 70, 185, g_cfg.miniOverlay);
-                addChk(L"Admin beim Start", IDC_W_ADMIN, 226, y + 70, 185, g_cfg.requireAdmin);
-
-                // Rechte Spalte: Anzeige auswaehlen (Karten & Einzelsensoren)
-                int rx = 452;
-                int ry = 14;
-                MakeCtrl(dlg, L"BUTTON", L"Anzeige auswählen", BS_GROUPBOX, rx, ry, 340, 114, 0);
-                addChk(L"Uhr / Mainboard", IDC_MOD_CLOCK, rx + 14, ry + 22, 145, g_cfg.showClockCard);
-                addChk(L"FPS / Monitor", IDC_MOD_FPS, rx + 174, ry + 22, 150, g_cfg.showFpsCard);
-                addChk(L"CPU", IDC_MOD_CPU, rx + 14, ry + 45, 145, g_cfg.showCpuCard);
-                addChk(L"GPU", IDC_MOD_GPU, rx + 174, ry + 45, 150, g_cfg.showGpuCard);
-                addChk(L"RAM", IDC_MOD_RAM, rx + 14, ry + 68, 145, g_cfg.showRamCard);
-                addChk(L"Netzwerk", IDC_MOD_NET, rx + 174, ry + 68, 150, g_cfg.showNetworkCard);
-                addChk(L"Festplatten (Storage)", IDC_MOD_STORAGE, rx + 14, ry + 90, 200, g_cfg.showStorageCard);
-                ry += 124;
-
-                MakeCtrl(dlg, L"BUTTON", L"Einzelwerte / Sensoren", BS_GROUPBOX, rx, ry, 340, 266, 0);
-                int sy = ry + 22;
-                addChk(L"Datum", IDC_S_DATE, rx + 14, sy, 145, g_cfg.showClockDate);
-                addChk(L"Lautstärke", IDC_S_VOLUME, rx + 174, sy, 150, g_cfg.showVolume); sy += 22;
-                addChk(L"Mainboard-Name", IDC_S_MB, rx + 14, sy, 145, g_cfg.showMotherboard);
-                addChk(L"Mainboard-Temp", IDC_S_MBTEMP, rx + 174, sy, 150, g_cfg.showBoardTemp); sy += 22;
-                addChk(L"FPS-Graph", IDC_SHOW_FPSGRAPH, rx + 14, sy, 145, g_cfg.showFpsGraph);
-                addChk(L"Monitor Hz", IDC_S_HZ, rx + 174, sy, 150, g_cfg.showMonitorHz); sy += 22;
-                addChk(L"VRAM (oben MB)", IDC_S_VRAMTOP, rx + 14, sy, 145, g_cfg.showVramTop);
-                addChk(L"VRAM-Balken GPU", IDC_SHOW_VRAM, rx + 174, sy, 150, g_cfg.showVramBar); sy += 22;
-                addChk(L"CPU Watt", IDC_S_CPUPWR, rx + 14, sy, 145, g_cfg.showCpuPower);
-                addChk(L"GPU Watt", IDC_S_GPUPWR, rx + 174, sy, 150, g_cfg.showGpuPower); sy += 22;
-                addChk(L"CPU Temp", IDC_S_CPUTEMP, rx + 14, sy, 145, g_cfg.showCpuTemp);
-                addChk(L"GPU Temp", IDC_S_GPUTEMP, rx + 174, sy, 150, g_cfg.showGpuTemp); sy += 22;
-                addChk(L"CPU Takt", IDC_S_CPUCLK, rx + 14, sy, 145, g_cfg.showCpuClock);
-                addChk(L"GPU Takt", IDC_S_GPUCLK, rx + 174, sy, 150, g_cfg.showGpuClock); sy += 22;
-                addChk(L"CPU Lüfter", IDC_S_CPUFAN, rx + 14, sy, 145, g_cfg.showCpuFan);
-                addChk(L"GPU Lüfter", IDC_S_GPUFAN, rx + 174, sy, 150, g_cfg.showGpuFan); sy += 22;
-                addChk(L"Max / Hotspot", IDC_S_PEAK, rx + 14, sy, 145, g_cfg.showPeakValues);
-                addChk(L"RAM Typ (DDR)", IDC_S_RAMSPEC, rx + 174, sy, 150, g_cfg.showRamSpec); sy += 22;
-                addChk(L"RAM Used/Free", IDC_S_RAMDET, rx + 14, sy, 145, g_cfg.showRamUsedFree);
-                addChk(L"IP-Adresse", IDC_S_NETIP, rx + 174, sy, 150, g_cfg.showNetIp); sy += 22;
-                addChk(L"Download / Upload", IDC_S_NETDOWN, rx + 14, sy, 145, g_cfg.showNetDown);
-                addChk(L"Net-Sparkline", IDC_S_NETSPARK, rx + 174, sy, 150, g_cfg.showNetSparkline);
-                ry += 276;
-
-                // Erkannte Festplatten dynamisch als Checkboxen!
-                MakeCtrl(dlg, L"BUTTON", L"Erkannte Festplatten (einzeln auswählbar)", BS_GROUPBOX, rx, ry, 340, 146, 0);
-                addChk(L"Namen", IDC_S_DRIVENAMES, rx + 14, ry + 20, 74, g_cfg.showDriveNames);
-                addChk(L"Temp °C", IDC_S_DRIVETEMPS, rx + 92, ry + 20, 78, g_cfg.showDriveTemps);
-                addChk(L"R/W MB/s", IDC_S_DRIVEIO, rx + 174, ry + 20, 82, g_cfg.showDriveIo);
-                addChk(L"Fan %", IDC_S_GPUFANPCT, rx + 260, ry + 20, 68, g_cfg.showGpuFanPct);
-                addChk(L"Temp-Verlauf (Mini-Diagramm CPU/GPU)", IDC_S_TEMPSPARK, rx + 14, ry + 42, 310, g_cfg.showTempSparkline);
-                for (size_t i = 0; i < g_snapshot.drives.size() && i < 8; ++i) {
-                    const auto& d = g_snapshot.drives[i];
-                    std::wstring cap = d.label;
-                    if (!d.volumeName.empty()) cap += L" " + d.volumeName;
-                    int dx = rx + 14 + ((i % 2) * 160);
-                    int dy = ry + 66 + static_cast<int>(i / 2) * 19;
-                    addChk(cap.c_str(), IDC_DRIVE_BASE + static_cast<int>(i), dx, dy, 155, !IsDriveHidden(g_cfg, d.label));
-                }
-
-                // Buttons unten
-                MakeCtrl(dlg, L"BUTTON", L"Speichern & Anwenden", BS_DEFPUSHBUTTON, 18, 574, 180, 34, IDC_SAVE);
-                MakeCtrl(dlg, L"BUTTON", L"config.ini öffnen", 0, 210, 574, 136, 34, IDC_OPEN_INI);
-                {
-                    bool adminNow = IsRunningAsAdmin();
-                    HWND btnAdm = MakeCtrl(dlg, L"BUTTON", adminNow ? L"Admin aktiv" : L"Als Admin neu starten", 0, 358, 574, 180, 34, IDC_BTN_ADMIN);
-                    if (adminNow) EnableWindow(btnAdm, FALSE);
-                }
-                MakeCtrl(dlg, L"BUTTON", L"Abbrechen", 0, 692, 574, 100, 34, IDC_CANCEL);
-                return 0;
-            }
-            case WM_COMMAND: {
-                int id = LOWORD(wParam);
-                int code = HIWORD(wParam);
-                if (id == IDC_PRESET && code == CBN_SELCHANGE) {
-                    int idx = static_cast<int>(SendDlgItemMessageW(dlg, IDC_PRESET, CB_GETCURSEL, 0, 0));
-                    int count = static_cast<int>(sizeof(kResPresets) / sizeof(kResPresets[0]));
-                    if (idx >= 0 && idx < count) {
-                        SetCtrlTextInt(dlg, IDC_WIDTH, kResPresets[idx].w);
-                        SetCtrlTextInt(dlg, IDC_HEIGHT, kResPresets[idx].h);
-                    }
-                    return 0;
-                }
-                if (id == IDC_OPEN_INI) {
-                    ShellExecuteW(dlg, L"open", g_iniPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                    return 0;
-                }
-                if (id == IDC_BTN_ADMIN) {
-                    if (RelaunchAsAdmin(dlg)) {
-                        DestroyWindow(dlg);
-                        if (g_mainHwnd) DestroyWindow(g_mainHwnd);
-                    }
-                    return 0;
-                }
-                if (id == IDC_CANCEL) {
-                    DestroyWindow(dlg);
-                    return 0;
-                }
-                if (id == IDC_SAVE) {
-                    g_cfg.width = std::max(400, GetCtrlInt(dlg, IDC_WIDTH, g_cfg.width));
-                    g_cfg.height = std::max(240, GetCtrlInt(dlg, IDC_HEIGHT, g_cfg.height));
-                    g_cfg.refreshMs = std::max(200, GetCtrlInt(dlg, IDC_REFRESH, g_cfg.refreshMs));
-                    g_cfg.lhmPort = std::max(1, std::min(65535, GetCtrlInt(dlg, IDC_LHM_PORT, g_cfg.lhmPort)));
-                    g_cfg.gpuMaxFanRpm = static_cast<float>(std::max(500, GetCtrlInt(dlg, IDC_GPU_MAXFAN, static_cast<int>(g_cfg.gpuMaxFanRpm))));
-
-                    int scaleIdx = static_cast<int>(SendDlgItemMessageW(dlg, IDC_SCALE, CB_GETCURSEL, 0, 0));
-                    g_cfg.scaleMode = (scaleIdx == 1) ? "stretch" : "fit";
-
-                    int layoutIdx = static_cast<int>(SendDlgItemMessageW(dlg, IDC_LAYOUT, CB_GETCURSEL, 0, 0));
-                    g_cfg.layoutMode = (layoutIdx == 1) ? "classic" : "enhanced";
-
-                    int barIdx = static_cast<int>(SendDlgItemMessageW(dlg, IDC_BARSTYLE, CB_GETCURSEL, 0, 0));
-                    g_cfg.barStyle = (barIdx == 1) ? "flat" : (barIdx == 2 ? "segmented" : "glossy");
-
-                    int themeIdx = static_cast<int>(SendDlgItemMessageW(dlg, IDC_THEME, CB_GETCURSEL, 0, 0));
-                    if (themeIdx >= 1) ApplyThemePreset(g_cfg, themeIdx - 1);
-
-                    auto isChk = [&](int cid) { return SendDlgItemMessageW(dlg, cid, BM_GETCHECK, 0, 0) == BST_CHECKED; };
-                    g_cfg.borderless = isChk(IDC_BORDERLESS);
-                    g_cfg.alwaysOnTop = isChk(IDC_TOPMOST);
-                    bool wantFs = isChk(IDC_FULLSCREEN);
-                    g_cfg.fullscreen = wantFs;
-                    g_cfg.autoDetect = isChk(IDC_AUTODETECT);
-                    g_cfg.showVramBar = isChk(IDC_SHOW_VRAM);
-                    g_cfg.showFpsGraph = isChk(IDC_SHOW_FPSGRAPH);
-                    g_cfg.showSeconds = isChk(IDC_SHOW_SECONDS);
-                    g_cfg.hideIp = isChk(IDC_HIDE_IP);
-                    g_cfg.lhmHttpEnabled = isChk(IDC_LHM_ENABLE);
-
-                    g_cfg.rememberPosition = isChk(IDC_W_REMEMBER);
-                    g_cfg.enableTrayIcon = isChk(IDC_W_TRAY);
-                    g_cfg.closeToTray = isChk(IDC_W_CLOSETRAY);
-                    g_cfg.autostart = isChk(IDC_W_AUTOSTART);
-                    bool wantMini = isChk(IDC_W_MINI);
-                    g_cfg.requireAdmin = isChk(IDC_W_ADMIN);
-                    SetAutostartRegistry(g_cfg.autostart);
-
-                    g_cfg.showClockCard = isChk(IDC_MOD_CLOCK);
-                    g_cfg.showFpsCard = isChk(IDC_MOD_FPS);
-                    g_cfg.showCpuCard = isChk(IDC_MOD_CPU);
-                    g_cfg.showGpuCard = isChk(IDC_MOD_GPU);
-                    g_cfg.showRamCard = isChk(IDC_MOD_RAM);
-                    g_cfg.showNetworkCard = isChk(IDC_MOD_NET);
-                    g_cfg.showStorageCard = isChk(IDC_MOD_STORAGE);
-
-                    g_cfg.showClockDate = isChk(IDC_S_DATE);
-                    g_cfg.showVolume = isChk(IDC_S_VOLUME);
-                    g_cfg.showMotherboard = isChk(IDC_S_MB);
-                    g_cfg.showBoardTemp = isChk(IDC_S_MBTEMP);
-                    g_cfg.showMonitorHz = isChk(IDC_S_HZ);
-                    g_cfg.showVramTop = isChk(IDC_S_VRAMTOP);
-                    g_cfg.showCpuPower = isChk(IDC_S_CPUPWR);
-                    g_cfg.showCpuTemp = isChk(IDC_S_CPUTEMP);
-                    g_cfg.showCpuClock = isChk(IDC_S_CPUCLK);
-                    g_cfg.showCpuFan = isChk(IDC_S_CPUFAN);
-                    g_cfg.showGpuPower = isChk(IDC_S_GPUPWR);
-                    g_cfg.showGpuTemp = isChk(IDC_S_GPUTEMP);
-                    g_cfg.showGpuClock = isChk(IDC_S_GPUCLK);
-                    g_cfg.showGpuFan = isChk(IDC_S_GPUFAN);
-                    g_cfg.showPeakValues = isChk(IDC_S_PEAK);
-                    g_cfg.showRamSpec = isChk(IDC_S_RAMSPEC);
-                    g_cfg.showRamUsedFree = isChk(IDC_S_RAMDET);
-                    g_cfg.showNetIp = isChk(IDC_S_NETIP);
-                    g_cfg.showNetDown = isChk(IDC_S_NETDOWN);
-                    g_cfg.showNetUp = isChk(IDC_S_NETDOWN);
-                    g_cfg.showNetSparkline = isChk(IDC_S_NETSPARK);
-                    g_cfg.showDriveNames = isChk(IDC_S_DRIVENAMES);
-                    g_cfg.showDriveTemps = isChk(IDC_S_DRIVETEMPS);
-                    g_cfg.showDriveIo = isChk(IDC_S_DRIVEIO);
-                    g_cfg.showGpuFanPct = isChk(IDC_S_GPUFANPCT);
-                    g_cfg.showTempSparkline = isChk(IDC_S_TEMPSPARK);
-
-                    std::wstring hidden;
-                    for (size_t i = 0; i < g_snapshot.drives.size() && i < 8; ++i) {
-                        if (!isChk(IDC_DRIVE_BASE + static_cast<int>(i))) {
-                            std::wstring lbl = g_snapshot.drives[i].label;
-                            while (!lbl.empty() && lbl.back() == L'\\\\') lbl.pop_back();
-                            if (!hidden.empty()) hidden += L",";
-                            hidden += lbl;
-                        }
-                    }
-                    g_cfg.hiddenDrives = hidden;
-                    g_cfg.miniOverlay = wantMini;
-
-                    SaveConfigIni(g_iniPath, g_cfg);
-
-                    {
-                        std::lock_guard<std::mutex> lk(g_cfgMutex);
-                        // g_cfg bereits aktualisiert; Worker-Thread sofort wecken
-                    }
-                    g_workerCv.notify_all();
-
-                    if (g_mainHwnd) {
-                        if (g_cfg.enableTrayIcon) AddTrayIcon(g_mainHwnd);
-                        else RemoveTrayIcon();
-                        if (wantMini != g_miniActive) ToggleMiniOverlay(g_mainHwnd);
-                        else if (wantFs && !g_isFullscreen) ToggleFullscreen(g_mainHwnd);
-                        else if (!g_miniActive) ApplyWindowSize(g_mainHwnd, g_cfg.width, g_cfg.height);
-                        g_renderer.InvalidateCache();
-                        InvalidateRect(g_mainHwnd, nullptr, FALSE);
-                    }
-                    DestroyWindow(dlg);
-                    return 0;
-                }
-                break;
-            }
-            case WM_CLOSE:
-                DestroyWindow(dlg);
-                return 0;
-            case WM_DESTROY:
-                g_settingsOpen = false;
-                if (g_mainHwnd) {
-                    EnableWindow(g_mainHwnd, TRUE);
-                    SetForegroundWindow(g_mainHwnd);
-                }
-                return 0;
-        }
-        return DefWindowProcW(dlg, msg, wParam, lParam);
-    }
-
     void OpenSettingsDialog(HWND owner) {
-        if (g_settingsOpen) return;
-        static bool registered = false;
-        if (!registered) {
-            WNDCLASSEXW wc{};
-            wc.cbSize = sizeof(wc);
-            wc.lpfnWndProc = SettingsDlgProc;
-            wc.hInstance = GetModuleHandleW(nullptr);
-            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-            wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
-            wc.lpszClassName = L"PCMonitorSettingsDlg";
-            RegisterClassExW(&wc);
-            registered = true;
+        if (g_settingsWin.IsOpen()) {
+            g_settingsWin.Close();
+            return;
         }
-        if (!g_dlgFont) {
-            g_dlgFont = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        }
+        SettingsCallbacks cb;
+        cb.onApply = [](const MonitorConfig& newCfg, bool liveOnly) {
+            if (liveOnly) {
+                {
+                    std::lock_guard<std::mutex> lk(g_cfgMutex);
+                    int prevX = g_cfg.windowX;
+                    int prevY = g_cfg.windowY;
+                    int prevW = g_cfg.width;
+                    int prevH = g_cfg.height;
+                    g_cfg = newCfg;
+                    g_cfg.windowX = prevX;
+                    g_cfg.windowY = prevY;
+                    g_cfg.width = prevW;
+                    g_cfg.height = prevH;
+                }
+                g_workerCv.notify_all();
+                if (g_mainHwnd) {
+                    g_renderer.InvalidateCache();
+                    InvalidateRect(g_mainHwnd, nullptr, FALSE);
+                }
+                return;
+            }
 
-        g_settingsOpen = true;
-        RECT rcOwner{};
-        GetWindowRect(owner, &rcOwner);
-        int dw = 820, dh = 664;
-        int dx = rcOwner.left + ((rcOwner.right - rcOwner.left) - dw) / 2;
-        int dy = rcOwner.top + ((rcOwner.bottom - rcOwner.top) - dh) / 2;
-        dx = std::max(20, dx);
-        dy = std::max(20, dy);
+            bool wantFs = newCfg.fullscreen;
+            bool wantMini = newCfg.miniOverlay;
+            {
+                std::lock_guard<std::mutex> lk(g_cfgMutex);
+                g_cfg = newCfg;
+            }
+            SetAutostartRegistry(g_cfg.autostart);
+            SaveConfigIni(g_iniPath, g_cfg);
+            g_workerCv.notify_all();
 
-        HWND dlg = CreateWindowExW(
-            WS_EX_DLGMODALFRAME | (g_cfg.alwaysOnTop ? WS_EX_TOPMOST : 0),
-            L"PCMonitorSettingsDlg",
-            L"PC Monitor Studio - Einstellungen",
-            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-            dx, dy, dw, dh,
-            owner, nullptr, GetModuleHandleW(nullptr), nullptr
-        );
-        if (dlg) {
-            EnableWindow(owner, FALSE);
-            ShowWindow(dlg, SW_SHOW);
-            UpdateWindow(dlg);
-        } else {
-            g_settingsOpen = false;
-        }
+            if (g_mainHwnd) {
+                if (g_cfg.enableTrayIcon) AddTrayIcon(g_mainHwnd);
+                else RemoveTrayIcon();
+                if (wantMini != g_miniActive) ToggleMiniOverlay(g_mainHwnd);
+                else if (wantFs && !g_isFullscreen) ToggleFullscreen(g_mainHwnd);
+                else if (!wantFs && g_isFullscreen) ToggleFullscreen(g_mainHwnd);
+                else if (!g_miniActive && !g_isFullscreen) ApplyWindowSize(g_mainHwnd, g_cfg.width, g_cfg.height);
+                g_renderer.InvalidateCache();
+                InvalidateRect(g_mainHwnd, nullptr, FALSE);
+            }
+        };
+        cb.onOpenIni = []() {
+            ShellExecuteW(g_mainHwnd, L"open", g_iniPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        };
+        cb.onRelaunchAdmin = []() {
+            if (RelaunchAsAdmin(g_mainHwnd) && g_mainHwnd) {
+                g_settingsWin.Close();
+                DestroyWindow(g_mainHwnd);
+            }
+        };
+        cb.onClosed = []() {
+            if (g_mainHwnd) SetForegroundWindow(g_mainHwnd);
+        };
+
+        g_settingsWin.Open(owner, g_cfg, g_snapshot, g_isFullscreen, IsRunningAsAdmin(), std::move(cb));
     }
 
     void ShowContextMenu(HWND hwnd, POINT pt) {
@@ -4817,8 +6377,8 @@ namespace {
                 g_stopWorker = true;
                 g_workerCv.notify_all();
                 if (g_workerThread.joinable()) g_workerThread.join();
+                g_settingsWin.Close();
                 g_mainHwnd = nullptr;
-                if (g_dlgFont) { DeleteObject(g_dlgFont); g_dlgFont = nullptr; }
                 PostQuitMessage(0);
                 return 0;
             }
@@ -4978,6 +6538,20 @@ Klicke einfach oben rechts auf das **Zahnrad** (oder öffne **\`config.ini\`** n
       language: 'cpp',
       description: 'Vektor-Grafiken, Circular Gauges, Glossy Bars & FPS-Oszilloskop',
       content: rendererCpp,
+    },
+    {
+      path: 'src/settings_ui.h',
+      name: 'src/settings_ui.h',
+      language: 'cpp',
+      description: 'Modernes dunkles Direct2D Einstellungs-Panel Header',
+      content: settingsUiH,
+    },
+    {
+      path: 'src/settings_ui.cpp',
+      name: 'src/settings_ui.cpp',
+      language: 'cpp',
+      description: 'Dunkles Einstellungs-Panel (5 Tabs, Design-Stile, Farbthemen, Live-Vorschau)',
+      content: settingsUiCpp,
     },
     {
       path: 'src/main.cpp',
