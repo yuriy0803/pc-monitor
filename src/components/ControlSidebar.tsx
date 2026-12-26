@@ -591,6 +591,181 @@ export function ControlSidebar({
                 </div>
               </div>
 
+              <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-zinc-200">Bildschirm-Platzierung</span>
+                  <button
+                    type="button"
+                    onClick={() => update('snapZone', 'none')}
+                    className={`text-[10px] px-1.5 py-0.5 rounded border transition-colors ${
+                      (config.snapZone ?? 'none') === 'none'
+                        ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
+                        : 'border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Frei
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([0, 1, 2] as const).map((mIdx) => {
+                    const active = (config.monitorIndex ?? 0) === mIdx;
+                    return (
+                      <button
+                        key={mIdx}
+                        type="button"
+                        onClick={() => update('monitorIndex', mIdx)}
+                        className={`py-1 text-[11px] font-medium rounded border transition-colors ${
+                          active
+                            ? 'bg-cyan-500/15 border-cyan-400/70 text-cyan-200'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        Monitor {mIdx + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {/* 50 / 50 */}
+                  <div className="h-12 p-1 rounded-md bg-zinc-950 border border-zinc-800 flex gap-1">
+                    {([
+                      { id: 'left_50', w: 'flex-1', label: 'Links 50%' },
+                      { id: 'right_50', w: 'flex-1', label: 'Rechts 50%' },
+                    ]).map((z) => (
+                      <button
+                        key={z.id}
+                        type="button"
+                        title={z.label}
+                        onClick={() => update('snapZone', z.id)}
+                        className={`${z.w} rounded-[3px] border transition-colors ${
+                          config.snapZone === z.id
+                            ? 'bg-cyan-400/35 border-cyan-300'
+                            : 'bg-zinc-800/80 border-zinc-700 hover:bg-zinc-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* 67 / 33 */}
+                  <div className="h-12 p-1 rounded-md bg-zinc-950 border border-zinc-800 flex gap-1">
+                    {([
+                      { id: 'left_67', w: 'flex-[2]', label: 'Links 67%' },
+                      { id: 'right_33', w: 'flex-[1]', label: 'Rechts 33%' },
+                    ]).map((z) => (
+                      <button
+                        key={z.id}
+                        type="button"
+                        title={z.label}
+                        onClick={() => update('snapZone', z.id)}
+                        className={`${z.w} rounded-[3px] border transition-colors ${
+                          config.snapZone === z.id
+                            ? 'bg-cyan-400/35 border-cyan-300'
+                            : 'bg-zinc-800/80 border-zinc-700 hover:bg-zinc-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* 2x2 Ecken */}
+                  <div className="h-12 p-1 rounded-md bg-zinc-950 border border-zinc-800 grid grid-cols-2 grid-rows-2 gap-1">
+                    {([
+                      { id: 'top_left', label: 'Oben links' },
+                      { id: 'top_right', label: 'Oben rechts' },
+                      { id: 'bottom_left', label: 'Unten links' },
+                      { id: 'bottom_right', label: 'Unten rechts' },
+                    ]).map((z) => (
+                      <button
+                        key={z.id}
+                        type="button"
+                        title={z.label}
+                        onClick={() => update('snapZone', z.id)}
+                        className={`rounded-[2px] border transition-colors ${
+                          config.snapZone === z.id
+                            ? 'bg-cyan-400/35 border-cyan-300'
+                            : 'bg-zinc-800/80 border-zinc-700 hover:bg-zinc-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* 3 Spalten */}
+                  <div className="h-12 p-1 rounded-md bg-zinc-950 border border-zinc-800 flex gap-1">
+                    {([
+                      { id: 'col_left', label: 'Spalte links' },
+                      { id: 'col_center', label: 'Spalte Mitte' },
+                      { id: 'col_right', label: 'Spalte rechts' },
+                    ]).map((z) => (
+                      <button
+                        key={z.id}
+                        type="button"
+                        title={z.label}
+                        onClick={() => update('snapZone', z.id)}
+                        className={`flex-1 rounded-[3px] border transition-colors ${
+                          config.snapZone === z.id
+                            ? 'bg-cyan-400/35 border-cyan-300'
+                            : 'bg-zinc-800/80 border-zinc-700 hover:bg-zinc-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* 25 / 50 / 25 */}
+                  <div className="h-12 p-1 rounded-md bg-zinc-950 border border-zinc-800 flex gap-1">
+                    {([
+                      { id: 'side_left_25', w: 'flex-[1]', label: 'Rand links 25%' },
+                      { id: 'center_50', w: 'flex-[2]', label: 'Mitte 50%' },
+                      { id: 'side_right_25', w: 'flex-[1]', label: 'Rand rechts 25%' },
+                    ]).map((z) => (
+                      <button
+                        key={z.id}
+                        type="button"
+                        title={z.label}
+                        onClick={() => update('snapZone', z.id)}
+                        className={`${z.w} rounded-[3px] border transition-colors ${
+                          config.snapZone === z.id
+                            ? 'bg-cyan-400/35 border-cyan-300'
+                            : 'bg-zinc-800/80 border-zinc-700 hover:bg-zinc-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Oben / Unten */}
+                  <div className="h-12 p-1 rounded-md bg-zinc-950 border border-zinc-800 flex flex-col gap-1">
+                    {([
+                      { id: 'top_50', label: 'Oben 50%' },
+                      { id: 'bottom_50', label: 'Unten 50%' },
+                    ]).map((z) => (
+                      <button
+                        key={z.id}
+                        type="button"
+                        title={z.label}
+                        onClick={() => update('snapZone', z.id)}
+                        className={`flex-1 rounded-[2px] border transition-colors ${
+                          config.snapZone === z.id
+                            ? 'bg-cyan-400/35 border-cyan-300'
+                            : 'bg-zinc-800/80 border-zinc-700 hover:bg-zinc-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => update('snapZone', 'full')}
+                  className={`w-full py-1 text-[11px] font-medium rounded border transition-colors ${
+                    config.snapZone === 'full'
+                      ? 'bg-cyan-500/15 border-cyan-400/70 text-cyan-200'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  Arbeitsbereich voll (mit Taskleiste)
+                </button>
+              </div>
+
               <label className="block">
                 <div className="flex justify-between text-[11px] mb-1">
                   <span className="text-zinc-400">Aktualisierungsrate</span>

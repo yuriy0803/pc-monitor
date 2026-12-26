@@ -144,6 +144,8 @@ export interface MonitorConfig {
 
   // Windows native app integration
   rememberPosition: boolean;
+  snapZone?: string;
+  monitorIndex?: number;
   enableTrayIcon: boolean;
   closeToTray: boolean;
   autostartWindows: boolean;

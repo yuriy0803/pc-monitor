@@ -255,6 +255,8 @@ struct MonitorConfig {
     bool rememberPosition = ${config.rememberPosition ? 'true' : 'false'};
     int windowX = -1;
     int windowY = -1;
+    std::string snapZone = "${config.snapZone ?? 'none'}";
+    int monitorIndex = ${config.monitorIndex ?? 0};
     bool enableTrayIcon = ${config.enableTrayIcon ? 'true' : 'false'};
     bool closeToTray = ${config.closeToTray ? 'true' : 'false'};
     bool autostart = ${config.autostartWindows ? 'true' : 'false'};
@@ -514,6 +516,8 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 if (key == "remember_position") cfg.rememberPosition = (val == "1" || val == "true");
                 else if (key == "window_x") cfg.windowX = std::stoi(val);
                 else if (key == "window_y") cfg.windowY = std::stoi(val);
+                else if (key == "snap_zone" && !val.empty()) cfg.snapZone = val;
+                else if (key == "monitor_index") { int mi = std::stoi(val); cfg.monitorIndex = (mi < 0) ? 0 : mi; }
                 else if (key == "enable_tray") cfg.enableTrayIcon = (val == "1" || val == "true");
                 else if (key == "close_to_tray") cfg.closeToTray = (val == "1" || val == "true");
                 else if (key == "autostart") cfg.autostart = (val == "1" || val == "true");
@@ -653,6 +657,8 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "remember_position=" << (cfg.rememberPosition ? 1 : 0) << "\\n";
     file << "window_x=" << cfg.windowX << "\\n";
     file << "window_y=" << cfg.windowY << "\\n";
+    file << "snap_zone=" << cfg.snapZone << "\\n";
+    file << "monitor_index=" << cfg.monitorIndex << "\\n";
     file << "enable_tray=" << (cfg.enableTrayIcon ? 1 : 0) << "\\n";
     file << "close_to_tray=" << (cfg.closeToTray ? 1 : 0) << "\\n";
     file << "autostart=" << (cfg.autostart ? 1 : 0) << "\\n";
@@ -749,6 +755,8 @@ struct TelemetrySnapshot {
     std::vector<DriveMetric> drives;
 
     bool hasLiveTempSensor = false;
+    bool fpsEtwActive = false;
+    bool fpsEtwNeedsAdmin = false;
 };
 
 class TelemetryCollector {
@@ -777,6 +785,9 @@ private:
     void SampleNetwork(float elapsedSec, float& outDownKbs, float& outUpKbs);
     void SampleDiskIo(float& outReadMbs, float& outWriteMbs);
     void SampleDrives(const MonitorConfig& cfg, std::vector<DriveMetric>& outDrives);
+    void InitEtwFps();
+    void CloseEtwFps();
+    bool SampleEtwFps(float& outFps, float& outLow1);
     bool SampleRtssFps(float& outFps, float& outLow1);
     float SampleDwmFps(DWORD nowMs, int monitorHz, float gpuLoad);
     void SampleDxgiGpu(TelemetrySnapshot& out);
@@ -846,6 +857,10 @@ private:
     bool lastDrivesAutoDetect_ = true;
     size_t lastDrivesCfgCount_ = 0;
     DWORD lastDxgiMs_ = 0;
+
+    // Natives Windows ETW FPS-Tracking ohne RivaTuner (DXGI + D3D9 Present_Start)
+    struct EtwFpsState;
+    EtwFpsState* etw_ = nullptr;
 };
 `;
 
@@ -862,14 +877,22 @@ private:
 #include <endpointvolume.h>
 #include <winhttp.h>
 #include <dwmapi.h>
+#include <evntrace.h>
+#include <evntcons.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cctype>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <cwctype>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
 #include "telemetry.h"
 
 namespace {
@@ -1470,6 +1493,7 @@ TelemetryCollector::TelemetryCollector() {
 }
 
 TelemetryCollector::~TelemetryCollector() {
+    CloseEtwFps();
     CloseAdl();
     CloseNvml();
     ClosePdhCounters();
@@ -1484,6 +1508,7 @@ void TelemetryCollector::Initialize(const MonitorConfig& cfg) {
     InitPdhCounters();
     InitNvml();
     InitAdl();
+    InitEtwFps();
     lastTickMs_ = GetTickCount();
 
     FILETIME idle{}, kernel{}, user{};
@@ -2177,6 +2202,352 @@ void TelemetryCollector::SampleDrives(const MonitorConfig& cfg, std::vector<Driv
     }
 }
 
+namespace {
+    #ifndef PROCESS_TRACE_MODE_RAW_TIMESTAMP
+    #define PROCESS_TRACE_MODE_RAW_TIMESTAMP 0x00001000
+    #endif
+
+    // Microsoft-Windows-DXGI: {CA11C036-0102-4A2D-A6AD-F03CFED5D3C9} (Event 42 = Present_Start, 55 = PresentMultiplaneOverlay_Start)
+    const GUID kDxgiProviderGuid = { 0xca11c036u, 0x0102u, 0x4a2du, { 0xa6u, 0xadu, 0xf0u, 0x3cu, 0xfeu, 0xd5u, 0xd3u, 0xc9u } };
+    // Microsoft-Windows-D3D9: {783ACA0A-790E-4D7F-8451-AA850511C6B9} (Event 1 = Present_Start)
+    const GUID kD3d9ProviderGuid = { 0x783aca0au, 0x790eu, 0x4d7fu, { 0x84u, 0x51u, 0xaau, 0x85u, 0x05u, 0x11u, 0xc6u, 0xb9u } };
+    // Microsoft-Windows-DxgKrnl: {802EC45A-1E99-4B83-9920-87C98277BA9D} (Event 184 = Present_Info fuer Vulkan/OpenGL/DX12/Fullscreen)
+    const GUID kDxgKrnlProviderGuid = { 0x802ec45au, 0x1e99u, 0x4b83u, { 0x99u, 0x20u, 0x87u, 0xc9u, 0x82u, 0x77u, 0xbau, 0x9du } };
+    const wchar_t* kEtwSessionName = L"PCMonitorStudioFpsTrace";
+
+    inline bool SameGuid(const GUID& a, const GUID& b) {
+        return std::memcmp(&a, &b, sizeof(GUID)) == 0;
+    }
+
+    inline bool IsIgnoredSystemProcess(DWORD pid) {
+        if (pid == 0 || pid == 4) return true;
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!hProc) return false;
+        wchar_t buf[MAX_PATH] = {};
+        DWORD len = MAX_PATH;
+        bool ignored = false;
+        if (QueryFullProcessImageNameW(hProc, 0, buf, &len) && len > 0) {
+            std::wstring full(buf, len);
+            size_t slash = full.find_last_of(L"\\\\/");
+            std::wstring base = (slash != std::wstring::npos) ? full.substr(slash + 1) : full;
+            for (auto& ch : base) ch = static_cast<wchar_t>(std::towlower(ch));
+            if (base == L"dwm.exe" || base == L"csrss.exe" || base == L"searchhost.exe" ||
+                base == L"shellexperiencehost.exe" || base == L"startmenuexperiencehost.exe" ||
+                base == L"textinputhost.exe" || base == L"lockapp.exe" || base == L"widgetservice.exe" ||
+                base == L"widgets.exe" || base == L"winlogon.exe" || base == L"sihost.exe" ||
+                base == L"applicationframehost.exe") {
+                ignored = true;
+            }
+        }
+        CloseHandle(hProc);
+        return ignored;
+    }
+
+    std::vector<unsigned char> MakeEtwPropsBuffer(size_t nameChars) {
+        size_t bytes = sizeof(EVENT_TRACE_PROPERTIES) + (nameChars + 2) * sizeof(wchar_t);
+        std::vector<unsigned char> buf(bytes, 0);
+        auto* props = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buf.data());
+        props->Wnode.BufferSize = static_cast<ULONG>(bytes);
+        props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        props->Wnode.ClientContext = 1; // QPC timestamps
+        props->LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+        props->BufferSize = 64;
+        props->MinimumBuffers = 2;
+        props->MaximumBuffers = 16;
+        props->FlushTimer = 1;
+        props->LoggerNameOffset = static_cast<ULONG>(sizeof(EVENT_TRACE_PROPERTIES));
+        return buf;
+    }
+}
+
+struct TelemetryCollector::EtwFpsState {
+    struct PidFrames {
+        std::deque<double> apiSec;   // DXGI (42/55) + D3D9 (1)
+        std::deque<double> dxgkSec;  // DxgKrnl (184) fuer Vulkan/OpenGL/Fullscreen Fallback
+        ULONGLONG lastApiTickMs = 0;
+        ULONGLONG lastDxgkTickMs = 0;
+        ULONGLONG lastTickMs = 0;
+        bool checked = false;
+        bool ignored = false;
+    };
+
+    DWORD selfPid = GetCurrentProcessId();
+    LONGLONG qpcFreq = 1;
+    TRACEHANDLE sessionHandle = 0;
+    TRACEHANDLE traceHandle = INVALID_PROCESSTRACE_HANDLE;
+    std::thread traceThread;
+    std::mutex mu;
+    std::unordered_map<DWORD, PidFrames> pids;
+    std::atomic<bool> running{false};
+    std::atomic<bool> accessDenied{false};
+    DWORD lastRetryMs = 0;
+
+    static VOID WINAPI OnEventRecord(PEVENT_RECORD rec) {
+        if (!rec || !rec->UserContext) return;
+        auto* self = reinterpret_cast<EtwFpsState*>(rec->UserContext);
+        if (!self->running.load()) return;
+
+        const GUID& prov = rec->EventHeader.ProviderId;
+        USHORT id = rec->EventHeader.EventDescriptor.Id;
+        bool isApi = (SameGuid(prov, kDxgiProviderGuid) && (id == 42u || id == 55u)) ||
+                     (SameGuid(prov, kD3d9ProviderGuid) && id == 1u);
+        bool isDxgk = !isApi && (SameGuid(prov, kDxgKrnlProviderGuid) && id == 184u);
+        if (!isApi && !isDxgk) return;
+
+        DWORD pid = rec->EventHeader.ProcessId;
+        if (pid == 0 || pid == 4 || pid == self->selfPid) return;
+
+        LONGLONG rawTs = rec->EventHeader.TimeStamp.QuadPart;
+        double tsSec = 0.0;
+        if (rawTs > 100000000000000LL) {
+            // FILETIME (100-ns ticks) -> Sekunden (Fallback falls RAW_TIMESTAMP nicht greift)
+            tsSec = static_cast<double>(rawTs) * 1.0e-7;
+        } else if (rawTs > 0) {
+            // QPC ticks -> Sekunden
+            tsSec = static_cast<double>(rawTs) / static_cast<double>(std::max<LONGLONG>(1, self->qpcFreq));
+        } else {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            tsSec = static_cast<double>(now.QuadPart) / static_cast<double>(std::max<LONGLONG>(1, self->qpcFreq));
+        }
+        ULONGLONG tickMs = GetTickCount64();
+
+        std::lock_guard<std::mutex> lk(self->mu);
+        auto& st = self->pids[pid];
+        if (!st.checked) {
+            st.checked = true;
+            st.ignored = IsIgnoredSystemProcess(pid);
+        }
+        if (st.ignored) {
+            st.lastTickMs = tickMs;
+            return;
+        }
+        if (isApi) {
+            if (!st.apiSec.empty() && tsSec < st.apiSec.back() - 2.0) st.apiSec.clear();
+            st.apiSec.push_back(tsSec);
+            st.lastApiTickMs = tickMs;
+            while (st.apiSec.size() > 360) st.apiSec.pop_front();
+        } else {
+            if (!st.dxgkSec.empty() && tsSec < st.dxgkSec.back() - 2.0) st.dxgkSec.clear();
+            st.dxgkSec.push_back(tsSec);
+            st.lastDxgkTickMs = tickMs;
+            while (st.dxgkSec.size() > 360) st.dxgkSec.pop_front();
+        }
+        st.lastTickMs = tickMs;
+    }
+
+    bool Start() {
+        if (running.load()) return true;
+        DWORD now = GetTickCount();
+        if (lastRetryMs != 0 && (now - lastRetryMs) < 10000u) return false;
+        lastRetryMs = now;
+
+        LARGE_INTEGER freq{};
+        if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
+            qpcFreq = freq.QuadPart;
+        }
+
+        size_t nameLen = std::wcslen(kEtwSessionName);
+        auto stopBuf = MakeEtwPropsBuffer(nameLen);
+        ControlTraceW(0, kEtwSessionName, reinterpret_cast<EVENT_TRACE_PROPERTIES*>(stopBuf.data()), EVENT_TRACE_CONTROL_STOP);
+
+        auto startBuf = MakeEtwPropsBuffer(nameLen);
+        ULONG status = StartTraceW(&sessionHandle, kEtwSessionName, reinterpret_cast<EVENT_TRACE_PROPERTIES*>(startBuf.data()));
+        if (status == ERROR_ALREADY_EXISTS) {
+            auto stopBuf2 = MakeEtwPropsBuffer(nameLen);
+            ControlTraceW(0, kEtwSessionName, reinterpret_cast<EVENT_TRACE_PROPERTIES*>(stopBuf2.data()), EVENT_TRACE_CONTROL_STOP);
+            startBuf = MakeEtwPropsBuffer(nameLen);
+            status = StartTraceW(&sessionHandle, kEtwSessionName, reinterpret_cast<EVENT_TRACE_PROPERTIES*>(startBuf.data()));
+        }
+        if (status != ERROR_SUCCESS) {
+            accessDenied = (status == ERROR_ACCESS_DENIED);
+            sessionHandle = 0;
+            return false;
+        }
+        accessDenied = false;
+
+        ULONG stDxgi = EnableTraceEx2(sessionHandle, &kDxgiProviderGuid, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                                      TRACE_LEVEL_INFORMATION, 0xFFFFFFFFFFFFFFFFULL, 0, 0, nullptr);
+        ULONG stD3d9 = EnableTraceEx2(sessionHandle, &kD3d9ProviderGuid, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                                      TRACE_LEVEL_INFORMATION, 0xFFFFFFFFFFFFFFFFULL, 0, 0, nullptr);
+        ULONG stDxgk = EnableTraceEx2(sessionHandle, &kDxgKrnlProviderGuid, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                                      TRACE_LEVEL_INFORMATION, 0x0000000000000041ULL, 0, 0, nullptr);
+        if (stDxgi != ERROR_SUCCESS && stD3d9 != ERROR_SUCCESS && stDxgk != ERROR_SUCCESS) {
+            auto stopFail = MakeEtwPropsBuffer(nameLen);
+            ControlTraceW(sessionHandle, kEtwSessionName, reinterpret_cast<EVENT_TRACE_PROPERTIES*>(stopFail.data()), EVENT_TRACE_CONTROL_STOP);
+            sessionHandle = 0;
+            return false;
+        }
+
+        EVENT_TRACE_LOGFILEW logfile{};
+        logfile.LoggerName = const_cast<LPWSTR>(kEtwSessionName);
+        logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
+        logfile.EventRecordCallback = &EtwFpsState::OnEventRecord;
+        logfile.Context = this;
+        traceHandle = OpenTraceW(&logfile);
+        if (traceHandle == INVALID_PROCESSTRACE_HANDLE) {
+            auto stopFail = MakeEtwPropsBuffer(nameLen);
+            ControlTraceW(sessionHandle, kEtwSessionName, reinterpret_cast<EVENT_TRACE_PROPERTIES*>(stopFail.data()), EVENT_TRACE_CONTROL_STOP);
+            sessionHandle = 0;
+            return false;
+        }
+
+        running = true;
+        traceThread = std::thread([this]() {
+            ProcessTrace(&traceHandle, 1, nullptr, nullptr);
+        });
+        return true;
+    }
+
+    void Stop() {
+        running = false;
+        if (sessionHandle != 0) {
+            auto stopBuf = MakeEtwPropsBuffer(std::wcslen(kEtwSessionName));
+            ControlTraceW(sessionHandle, kEtwSessionName, reinterpret_cast<EVENT_TRACE_PROPERTIES*>(stopBuf.data()), EVENT_TRACE_CONTROL_STOP);
+            sessionHandle = 0;
+        }
+        if (traceHandle != INVALID_PROCESSTRACE_HANDLE) {
+            CloseTrace(traceHandle);
+            traceHandle = INVALID_PROCESSTRACE_HANDLE;
+        }
+        if (traceThread.joinable()) {
+            traceThread.join();
+        }
+        std::lock_guard<std::mutex> lk(mu);
+        pids.clear();
+    }
+
+    bool Sample(float& outFps, float& outLow1) {
+        outFps = 0.0f;
+        outLow1 = 0.0f;
+        if (!running.load()) return false;
+
+        DWORD fgPid = 0;
+        HWND fgHwnd = GetForegroundWindow();
+        if (fgHwnd) GetWindowThreadProcessId(fgHwnd, &fgPid);
+        ULONGLONG nowMs = GetTickCount64();
+
+        auto calcDeque = [&](const std::deque<double>& dq, ULONGLONG lastTick, float& fps, float& low1, size_t& count) -> bool {
+            fps = 0.0f;
+            low1 = 0.0f;
+            count = 0;
+            if (dq.size() < 2) return false;
+            if (nowMs > lastTick && (nowMs - lastTick) > 3000ULL) return false;
+
+            // Anker auf das juengste gelieferte Event -> immun gegen ETW FlushTimer-Verzoegerung!
+            double latestSec = dq.back();
+            double minSec = latestSec - 1.5;
+            std::vector<double> recent;
+            recent.reserve(dq.size());
+            for (double t : dq) {
+                if (t >= minSec && t <= latestSec + 0.001) {
+                    recent.push_back(t);
+                }
+            }
+            if (recent.size() < 2) return false;
+            double spanSec = recent.back() - recent.front();
+            if (spanSec < 0.05) return false;
+
+            float f = static_cast<float>(static_cast<double>(recent.size() - 1) / spanSec);
+            if (f < 1.0f || f > 1500.0f) return false;
+
+            std::vector<double> dts;
+            dts.reserve(recent.size() - 1);
+            for (size_t i = 1; i < recent.size(); ++i) {
+                double dt = recent[i] - recent[i - 1];
+                if (dt > 0.0002 && dt < 1.0) dts.push_back(dt);
+            }
+            float l1 = f;
+            if (dts.size() >= 6) {
+                std::sort(dts.begin(), dts.end());
+                size_t p99 = std::min(dts.size() - 1, static_cast<size_t>(std::floor(static_cast<double>(dts.size() - 1) * 0.99)));
+                if (dts[p99] > 0.0002) {
+                    l1 = std::min(f, static_cast<float>(1.0 / dts[p99]));
+                }
+            }
+            fps = f;
+            low1 = l1;
+            count = recent.size();
+            return true;
+        };
+
+        auto calcPid = [&](const PidFrames& pf, float& fps, float& low1, size_t& count) -> bool {
+            if (pf.ignored) return false;
+            if (calcDeque(pf.apiSec, pf.lastApiTickMs, fps, low1, count)) return true;
+            return calcDeque(pf.dxgkSec, pf.lastDxgkTickMs, fps, low1, count);
+        };
+
+        std::lock_guard<std::mutex> lk(mu);
+        for (auto it = pids.begin(); it != pids.end(); ) {
+            if (nowMs > it->second.lastTickMs && (nowMs - it->second.lastTickMs) > 15000ULL) {
+                it = pids.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        // 1. Zuerst Vordergrund-Prozess pruefen (Spiel / Vollbild-App)
+        if (fgPid != 0 && fgPid != selfPid) {
+            auto it = pids.find(fgPid);
+            if (it != pids.end()) {
+                float f = 0.0f, l1 = 0.0f;
+                size_t cnt = 0;
+                if (calcPid(it->second, f, l1, cnt) && cnt >= 3) {
+                    outFps = f;
+                    outLow1 = l1;
+                    return true;
+                }
+            }
+        }
+
+        // 2. Falls Fokus auf Zweitmonitor/PC Monitor Studio liegt: aktivsten Spiel-/3D-Prozess waehlen
+        bool found = false;
+        size_t bestCount = 0;
+        float bestFps = 0.0f, bestLow1 = 0.0f;
+        for (const auto& kv : pids) {
+            if (kv.first == selfPid || kv.second.ignored) continue;
+            float f = 0.0f, l1 = 0.0f;
+            size_t cnt = 0;
+            if (calcPid(kv.second, f, l1, cnt) && cnt >= 4) {
+                if (!found || cnt > bestCount || (cnt == bestCount && f > bestFps)) {
+                    found = true;
+                    bestCount = cnt;
+                    bestFps = f;
+                    bestLow1 = l1;
+                }
+            }
+        }
+        if (found) {
+            outFps = bestFps;
+            outLow1 = bestLow1;
+            return true;
+        }
+        return false;
+    }
+};
+
+void TelemetryCollector::InitEtwFps() {
+    if (!etw_) etw_ = new EtwFpsState();
+    etw_->Start();
+}
+
+void TelemetryCollector::CloseEtwFps() {
+    if (etw_) {
+        etw_->Stop();
+        delete etw_;
+        etw_ = nullptr;
+    }
+}
+
+bool TelemetryCollector::SampleEtwFps(float& outFps, float& outLow1) {
+    if (!etw_) return false;
+    if (!etw_->running.load()) {
+        etw_->Start();
+        if (!etw_->running.load()) return false;
+    }
+    return etw_->Sample(outFps, outLow1);
+}
+
 bool TelemetryCollector::SampleRtssFps(float& outFps, float& outLow1) {
     outFps = 0.0f;
     outLow1 = 0.0f;
@@ -2283,19 +2654,19 @@ float TelemetryCollector::SampleDwmFps(DWORD nowMs, int monitorHz, float gpuLoad
     float sample = 0.0f;
     if (curDisp >= lastDwmDisplayed_) {
         ULONGLONG deltaDisp = curDisp - lastDwmDisplayed_;
-        if (deltaDisp >= 2 && deltaDisp < 2000) {
+        if (deltaDisp >= 3 && deltaDisp < 2000) {
             sample = std::clamp(static_cast<float>(deltaDisp) / dtSec, 0.0f, maxHz);
         }
     }
     if (sample <= 0.0f && curComp >= lastDwmComplete_) {
         ULONGLONG deltaComp = curComp - lastDwmComplete_;
-        if (deltaComp >= 2 && deltaComp < 2000) {
+        if (deltaComp >= 3 && deltaComp < 2000) {
             sample = std::clamp(static_cast<float>(deltaComp) / dtSec, 0.0f, maxHz);
         }
     }
-    if (sample <= 0.0f && curFrame >= lastDwmFrame_ && gpuLoad > 1.5f) {
+    if (sample <= 0.0f && curFrame >= lastDwmFrame_ && gpuLoad > 3.0f) {
         ULONGLONG deltaFrame = curFrame - lastDwmFrame_;
-        if (deltaFrame > 0 && deltaFrame < 2000) {
+        if (deltaFrame >= 3 && deltaFrame < 2000) {
             sample = std::clamp(static_cast<float>(deltaFrame) / dtSec, 0.0f, maxHz);
         }
     }
@@ -2305,8 +2676,13 @@ float TelemetryCollector::SampleDwmFps(DWORD nowMs, int monitorHz, float gpuLoad
     lastDwmComplete_ = curComp;
     lastDwmMs_ = nowMs;
 
-    if (dwmFpsSmoothed_ <= 0.0f) dwmFpsSmoothed_ = sample;
-    else dwmFpsSmoothed_ = dwmFpsSmoothed_ * 0.45f + sample * 0.55f;
+    if (sample <= 0.0f) {
+        dwmFpsSmoothed_ = (dwmFpsSmoothed_ < 2.0f) ? 0.0f : (dwmFpsSmoothed_ * 0.4f);
+    } else if (dwmFpsSmoothed_ <= 0.0f) {
+        dwmFpsSmoothed_ = sample;
+    } else {
+        dwmFpsSmoothed_ = dwmFpsSmoothed_ * 0.30f + sample * 0.70f;
+    }
     return dwmFpsSmoothed_;
 }
 
@@ -2513,10 +2889,17 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
     float lhmFps = 0.0f;
     TryQueryLibreHardwareMonitor(cfg, out, lhmFps);
 
-    // 6. Echte FPS-Messung (Prioritaet: RTSS Shared Memory V2 -> LHM/PresentMon -> Windows DWM Compositor)
+    // 6. Echte FPS-Messung (OHNE RTSS!):
+    //    Prioritaet: Natives Windows ETW (DXGI + D3D9) -> RTSS Shared Memory V2 -> LHM -> Windows DWM Fallback
+    float etwFps = 0.0f;
+    float etwLow1 = 0.0f;
     float rtssFps = 0.0f;
     float rtssLow1 = 0.0f;
-    if (SampleRtssFps(rtssFps, rtssLow1)) {
+    if (SampleEtwFps(etwFps, etwLow1)) {
+        out.fps = etwFps;
+        out.fpsLow1 = etwLow1;
+        out.fpsSource = L"ETW";
+    } else if (SampleRtssFps(rtssFps, rtssLow1)) {
         out.fps = rtssFps;
         out.fpsLow1 = rtssLow1;
         out.fpsSource = L"RTSS";
@@ -2527,6 +2910,8 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
         out.fps = SampleDwmFps(nowMs, out.monitorRefreshHz, out.gpuLoad);
         out.fpsSource = out.fps > 0.0f ? L"DWM" : L"";
     }
+    out.fpsEtwActive = (etw_ != nullptr && etw_->running.load());
+    out.fpsEtwNeedsAdmin = (etw_ != nullptr && etw_->accessDenied.load());
 
     // Prozentwert fuer VRAM aktuell halten
     if (out.gpuVramTotalMb > 0.0f) {
@@ -2555,7 +2940,7 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
     }
     out.fpsHigh = fpsMax;
     out.fpsAvg = nzFps.empty() ? 0.0f : (fpsSum / static_cast<float>(nzFps.size()));
-    if (out.fpsSource != L"RTSS") {
+    if (out.fpsSource != L"RTSS" && out.fpsSource != L"ETW") {
         if (!nzFps.empty()) {
             std::sort(nzFps.begin(), nzFps.end());
             out.fpsLow1 = nzFps[0];
@@ -3898,6 +4283,14 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
             }
             DrawTextStr(buf, fpsRect, fmtFps_, cfg.fpsColor);
             DrawTextStr(L"FPS", D2D1::RectF(cTopR.left + 36 + fpsNumW + 8.0f, cTopR.top + 42, cTopR.left + 320.0f, cTopR.top + 104), fmtFpsLabel_, cfg.textMuted);
+            if (!data.fpsSource.empty()) {
+                ColorRGB srcCol = (data.fpsSource == L"ETW") ? cfg.barGood : cfg.textMuted;
+                DrawTextStr(data.fpsSource, D2D1::RectF(cTopR.left + 36 + fpsNumW + 10.0f, cTopR.top + 80, cTopR.left + 320.0f, cTopR.top + 102), fmtTiny_, srcCol, 0.85f);
+            } else if (data.fpsEtwNeedsAdmin) {
+                DrawTextStr(L"ADMIN=ETW", D2D1::RectF(cTopR.left + 36 + fpsNumW + 10.0f, cTopR.top + 80, cTopR.left + 332.0f, cTopR.top + 102), fmtTiny_, cfg.barWarn, 0.9f);
+            } else if (data.fpsEtwActive) {
+                DrawTextStr(L"ETW", D2D1::RectF(cTopR.left + 36 + fpsNumW + 10.0f, cTopR.top + 80, cTopR.left + 320.0f, cTopR.top + 102), fmtTiny_, cfg.fpsColor, 0.7f);
+            }
 
             if (cfg.showMonitorHz || cfg.showVramTop) {
                 swprintf_s(buf, L"%d Hz  ·  %d MB", data.monitorRefreshHz, static_cast<int>(std::round(data.gpuVramUsedMb)));
@@ -4421,6 +4814,7 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
 
 struct SettingsCallbacks {
     std::function<void(const MonitorConfig& cfg, bool liveOnly)> onApply;
+    std::function<void(const std::string& zone, int monIdx)> onSnap;
     std::function<void()> onOpenIni;
     std::function<void()> onRelaunchAdmin;
     std::function<void()> onClosed;
@@ -4451,6 +4845,8 @@ private:
         BarStyle,
         ScaleMode,
         ResPreset,
+        SnapZone,
+        MonitorPick,
         ColorPick,
         SwapTop,
         SwapMid,
@@ -4483,6 +4879,7 @@ private:
         float stepFloat = 1.0f;
         std::wstring driveLabel;
         bool scrollable = true;
+        std::string strVal;
     };
 
     static LRESULT CALLBACK WndProcThunk(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -4866,6 +5263,26 @@ namespace {
             if (std::find(out.begin(), out.end(), defs[i]) == out.end()) out.push_back(defs[i]);
         }
         return out;
+    }
+
+    BOOL CALLBACK SettingsMonitorEnumProc(HMONITOR hMon, HDC, LPRECT, LPARAM lParam) {
+        auto* list = reinterpret_cast<std::vector<RECT>*>(lParam);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hMon, &mi)) {
+            list->push_back(mi.rcWork);
+        }
+        return TRUE;
+    }
+
+    std::vector<RECT> EnumSettingsMonitors() {
+        std::vector<RECT> mons;
+        EnumDisplayMonitors(nullptr, nullptr, SettingsMonitorEnumProc, reinterpret_cast<LPARAM>(&mons));
+        std::sort(mons.begin(), mons.end(), [](const RECT& a, const RECT& b) {
+            if (a.left != b.left) return a.left < b.left;
+            return a.top < b.top;
+        });
+        return mons;
     }
 
     std::string JoinOrderList(const std::vector<std::string>& items) {
@@ -5863,6 +6280,115 @@ float SettingsWindow::RenderDisplayTab(float x, float y, float w) {
     DrawSegmented2(L"Einpassen", L"Strecken", workingCfg_.scaleMode != "stretch", HitKind::ScaleMode, x, y, w);
     y += 50.0f;
 
+    DrawSectionTitle(L"Bildschirm-Platzierung (Snap-Layouts)", x, y, w);
+    y += 26.0f;
+
+    // Monitor-Auswahl (erkennt alle angeschlossenen Monitore)
+    auto mons = EnumSettingsMonitors();
+    int monCount = std::max(1, std::min(4, static_cast<int>(mons.size())));
+    float monGap = 6.0f;
+    float monBtnW = (w - monGap * static_cast<float>(monCount - 1)) / static_cast<float>(monCount);
+    for (int i = 0; i < monCount; ++i) {
+        float mx = x + static_cast<float>(i) * (monBtnW + monGap);
+        D2D1_RECT_F mr = D2D1::RectF(mx, y, mx + monBtnW, y + 28.0f);
+        bool mAct = (workingCfg_.monitorIndex == i);
+        bool mHov = IsHovered(mr, true);
+        DrawCard(mr, mAct ? PalActiveBg() : (mHov ? PalSurfaceHov() : PalSurface()),
+                 mAct ? PalCyan() : (mHov ? PalBorderHov() : PalBorder()), 6.0f, mAct ? 1.2f : 1.0f);
+        wchar_t mlbl[32] = {};
+        swprintf_s(mlbl, L"Monitor %d", i + 1);
+        DrawTextLine(mlbl, mr, fmtSmall_, mAct ? PalCyan() : PalMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        AddHit(mr, HitKind::MonitorPick, i, true);
+    }
+    y += 36.0f;
+
+    // Visuelle Snap-Layouts (3 x 2 Gruppen wie Windows 11)
+    struct SnapTileDef { const char* id; float fx, fy, fw, fh; };
+    auto drawSnapGroup = [&](const wchar_t* label, float gx, float gy, float gw, float gh,
+                             const SnapTileDef* tiles, int tileCount) {
+        D2D1_RECT_F outer = D2D1::RectF(gx, gy, gx + gw, gy + gh);
+        DrawCard(outer, PalSurface(), PalBorder(), 7.0f, 1.0f);
+        float pad = 5.0f;
+        float tGap = 3.0f;
+        float innerW = gw - pad * 2.0f;
+        float innerH = gh - pad * 2.0f - 13.0f;
+        for (int t = 0; t < tileCount; ++t) {
+            float tx = gx + pad + tiles[t].fx * innerW + tGap * 0.5f;
+            float ty = gy + pad + tiles[t].fy * innerH + tGap * 0.5f;
+            float tw = tiles[t].fw * innerW - tGap;
+            float th = tiles[t].fh * innerH - tGap;
+            D2D1_RECT_F tr = D2D1::RectF(tx, ty, tx + tw, ty + th);
+            bool active = (workingCfg_.snapZone == tiles[t].id);
+            bool hov = IsHovered(tr, true);
+            DrawCard(tr, active ? PalCyan() : (hov ? PalActiveBg() : PalBg()),
+                     active ? PalCyan() : (hov ? PalCyan() : PalBorderHov()), 3.5f, active ? 1.2f : 1.0f);
+            AddHit(tr, HitKind::SnapZone, 0, true);
+            hits_.back().strVal = tiles[t].id;
+        }
+        DrawTextLine(label, D2D1::RectF(gx + 2.0f, gy + gh - 15.0f, gx + gw - 2.0f, gy + gh - 1.0f),
+                     fmtSmall_, PalDim(), DWRITE_TEXT_ALIGNMENT_CENTER);
+    };
+
+    float grpGap = 7.0f;
+    float grpW = (w - grpGap * 2.0f) / 3.0f;
+    float grpH = 58.0f;
+
+    const SnapTileDef g5050[] = {
+        { "left_50",  0.0f, 0.0f, 0.5f, 1.0f },
+        { "right_50", 0.5f, 0.0f, 0.5f, 1.0f },
+    };
+    const SnapTileDef g6733[] = {
+        { "left_67",  0.0f,  0.0f, 0.67f, 1.0f },
+        { "right_33", 0.67f, 0.0f, 0.33f, 1.0f },
+    };
+    const SnapTileDef g2x2[] = {
+        { "top_left",     0.0f, 0.0f, 0.5f, 0.5f },
+        { "top_right",    0.5f, 0.0f, 0.5f, 0.5f },
+        { "bottom_left",  0.0f, 0.5f, 0.5f, 0.5f },
+        { "bottom_right", 0.5f, 0.5f, 0.5f, 0.5f },
+    };
+    const SnapTileDef g3col[] = {
+        { "col_left",   0.0f,       0.0f, 1.0f / 3.0f, 1.0f },
+        { "col_center", 1.0f / 3.0f, 0.0f, 1.0f / 3.0f, 1.0f },
+        { "col_right",  2.0f / 3.0f, 0.0f, 1.0f / 3.0f, 1.0f },
+    };
+    const SnapTileDef g255025[] = {
+        { "side_left_25",  0.0f,  0.0f, 0.25f, 1.0f },
+        { "center_50",     0.25f, 0.0f, 0.50f, 1.0f },
+        { "side_right_25", 0.75f, 0.0f, 0.25f, 1.0f },
+    };
+    const SnapTileDef gTopBot[] = {
+        { "top_50",    0.0f, 0.0f, 1.0f, 0.5f },
+        { "bottom_50", 0.0f, 0.5f, 1.0f, 0.5f },
+    };
+
+    drawSnapGroup(L"50 / 50",      x,                        y, grpW, grpH, g5050,   2);
+    drawSnapGroup(L"67 / 33",      x + grpW + grpGap,        y, grpW, grpH, g6733,   2);
+    drawSnapGroup(L"2×2 Ecken",    x + (grpW + grpGap) * 2,  y, grpW, grpH, g2x2,    4);
+    y += grpH + grpGap;
+    drawSnapGroup(L"3 Spalten",    x,                        y, grpW, grpH, g3col,   3);
+    drawSnapGroup(L"25 / 50 / 25", x + grpW + grpGap,        y, grpW, grpH, g255025, 3);
+    drawSnapGroup(L"Oben / Unten", x + (grpW + grpGap) * 2,  y, grpW, grpH, gTopBot, 2);
+    y += grpH + 8.0f;
+
+    float actW = (w - gap) * 0.5f;
+    D2D1_RECT_F freeBtn = D2D1::RectF(x, y, x + actW, y + 30.0f);
+    D2D1_RECT_F fullBtn = D2D1::RectF(x + actW + gap, y, x + w, y + 30.0f);
+    bool isFree = (workingCfg_.snapZone == "none" || workingCfg_.snapZone.empty());
+    bool isFull = (workingCfg_.snapZone == "full");
+    DrawCard(freeBtn, isFree ? PalActiveBg() : (IsHovered(freeBtn, true) ? PalSurfaceHov() : PalSurface()),
+             isFree ? PalCyan() : PalBorder(), 7.0f, isFree ? 1.2f : 1.0f);
+    DrawTextLine(L"Frei (Standard)", freeBtn, fmtSmall_, isFree ? PalCyan() : PalMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+    AddHit(freeBtn, HitKind::SnapZone, 0, true);
+    hits_.back().strVal = "none";
+
+    DrawCard(fullBtn, isFull ? PalActiveBg() : (IsHovered(fullBtn, true) ? PalSurfaceHov() : PalSurface()),
+             isFull ? PalCyan() : PalBorder(), 7.0f, isFull ? 1.2f : 1.0f);
+    DrawTextLine(L"Arbeitsbereich voll", fullBtn, fmtSmall_, isFull ? PalCyan() : PalMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+    AddHit(fullBtn, HitKind::SnapZone, 0, true);
+    hits_.back().strVal = "full";
+    y += 42.0f;
+
     DrawSectionTitle(L"Fenster & Windows-Integration", x, y, w);
     y += 26.0f;
     auto sw = [&](const wchar_t* lbl, bool* ptr) {
@@ -6153,7 +6679,23 @@ void SettingsWindow::HandleClick(float x, float y) {
             if (item.id >= 0 && item.id < kResCount) {
                 workingCfg_.width = kResPresets[item.id].w;
                 workingCfg_.height = kResPresets[item.id].h;
+                workingCfg_.snapZone = "none";
             }
+            break;
+        case HitKind::MonitorPick:
+            workingCfg_.monitorIndex = item.id;
+            if (workingCfg_.snapZone != "none" && callbacks_.onSnap) {
+                callbacks_.onSnap(workingCfg_.snapZone, workingCfg_.monitorIndex);
+            } else {
+                NotifyLiveApply();
+            }
+            break;
+        case HitKind::SnapZone:
+            workingCfg_.snapZone = item.strVal.empty() ? "none" : item.strVal;
+            if (callbacks_.onSnap) {
+                callbacks_.onSnap(workingCfg_.snapZone, workingCfg_.monitorIndex);
+            }
+            NotifyLiveApply();
             break;
         case HitKind::ToggleBool:
             if (item.boolPtr) {
@@ -6250,6 +6792,8 @@ void SettingsWindow::CancelAndClose() {
 #include <shellapi.h>
 #include <dwmapi.h>
 #include <algorithm>
+#include <cmath>
+#include <vector>
 #include <cwchar>
 #include <string>
 #include <thread>
@@ -6286,6 +6830,25 @@ namespace {
     constexpr UINT IDM_PROF_GAME = 1031;
     constexpr UINT IDM_PROF_IDLE = 1032;
     constexpr UINT IDM_PROF_SILENT = 1033;
+    constexpr UINT IDM_SNAP_NONE      = 1040;
+    constexpr UINT IDM_SNAP_FULL      = 1041;
+    constexpr UINT IDM_SNAP_L50       = 1042;
+    constexpr UINT IDM_SNAP_R50       = 1043;
+    constexpr UINT IDM_SNAP_L67       = 1044;
+    constexpr UINT IDM_SNAP_R33       = 1045;
+    constexpr UINT IDM_SNAP_TL        = 1046;
+    constexpr UINT IDM_SNAP_TR        = 1047;
+    constexpr UINT IDM_SNAP_BL        = 1048;
+    constexpr UINT IDM_SNAP_BR        = 1049;
+    constexpr UINT IDM_SNAP_COL_L     = 1050;
+    constexpr UINT IDM_SNAP_COL_C     = 1051;
+    constexpr UINT IDM_SNAP_COL_R     = 1052;
+    constexpr UINT IDM_SNAP_S25_L     = 1053;
+    constexpr UINT IDM_SNAP_CENTER_50 = 1054;
+    constexpr UINT IDM_SNAP_S25_R     = 1055;
+    constexpr UINT IDM_SNAP_TOP_50    = 1056;
+    constexpr UINT IDM_SNAP_BOT_50    = 1057;
+    constexpr UINT IDM_MON_BASE       = 1060;
 
     MonitorConfig g_cfg;
     TelemetrySnapshot g_snapshot;
@@ -6429,6 +6992,100 @@ namespace {
         return MonitorFromRect(&rc, MONITOR_DEFAULTTONULL) != nullptr;
     }
 
+    BOOL CALLBACK MainMonitorEnumProc(HMONITOR hMon, HDC, LPRECT, LPARAM lParam) {
+        auto* list = reinterpret_cast<std::vector<RECT>*>(lParam);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hMon, &mi)) {
+            list->push_back(mi.rcWork);
+        }
+        return TRUE;
+    }
+
+    std::vector<RECT> EnumMonitorsSorted() {
+        std::vector<RECT> mons;
+        EnumDisplayMonitors(nullptr, nullptr, MainMonitorEnumProc, reinterpret_cast<LPARAM>(&mons));
+        std::sort(mons.begin(), mons.end(), [](const RECT& a, const RECT& b) {
+            if (a.left != b.left) return a.left < b.left;
+            return a.top < b.top;
+        });
+        return mons;
+    }
+
+    DWORD ComputeBorderlessStyle(bool includeVisible) {
+        // WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU erlaubt natives Windows 11 Snap (Win+Pfeil / Rand ziehen)
+        DWORD st = WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU;
+        if (includeVisible) st |= WS_VISIBLE;
+        return st;
+    }
+
+    void ApplySnapZone(HWND hwnd, const std::string& zone, int monitorIndex) {
+        if (!hwnd) return;
+        auto mons = EnumMonitorsSorted();
+        if (mons.empty()) return;
+        int idx = std::max(0, std::min(monitorIndex, static_cast<int>(mons.size()) - 1));
+        {
+            std::lock_guard<std::mutex> lk(g_cfgMutex);
+            g_cfg.monitorIndex = idx;
+            g_cfg.snapZone = zone.empty() ? "none" : zone;
+        }
+        if (g_cfg.snapZone == "none") {
+            SaveConfigIni(g_iniPath, g_cfg);
+            return;
+        }
+
+        float fx = 0.0f, fy = 0.0f, fw = 1.0f, fh = 1.0f;
+        const std::string& z = g_cfg.snapZone;
+        if      (z == "full")          { fx = 0.0f;        fy = 0.0f; fw = 1.0f;        fh = 1.0f; }
+        else if (z == "left_50")       { fx = 0.0f;        fy = 0.0f; fw = 0.5f;        fh = 1.0f; }
+        else if (z == "right_50")      { fx = 0.5f;        fy = 0.0f; fw = 0.5f;        fh = 1.0f; }
+        else if (z == "left_67")       { fx = 0.0f;        fy = 0.0f; fw = 0.67f;       fh = 1.0f; }
+        else if (z == "right_33")      { fx = 0.67f;       fy = 0.0f; fw = 0.33f;       fh = 1.0f; }
+        else if (z == "col_left")      { fx = 0.0f;        fy = 0.0f; fw = 1.0f / 3.0f; fh = 1.0f; }
+        else if (z == "col_center")    { fx = 1.0f / 3.0f; fy = 0.0f; fw = 1.0f / 3.0f; fh = 1.0f; }
+        else if (z == "col_right")     { fx = 2.0f / 3.0f; fy = 0.0f; fw = 1.0f / 3.0f; fh = 1.0f; }
+        else if (z == "side_left_25")  { fx = 0.0f;        fy = 0.0f; fw = 0.25f;       fh = 1.0f; }
+        else if (z == "center_50")     { fx = 0.25f;       fy = 0.0f; fw = 0.50f;       fh = 1.0f; }
+        else if (z == "side_right_25") { fx = 0.75f;       fy = 0.0f; fw = 0.25f;       fh = 1.0f; }
+        else if (z == "top_left")      { fx = 0.0f;        fy = 0.0f; fw = 0.5f;        fh = 0.5f; }
+        else if (z == "top_right")     { fx = 0.5f;        fy = 0.0f; fw = 0.5f;        fh = 0.5f; }
+        else if (z == "bottom_left")   { fx = 0.0f;        fy = 0.5f; fw = 0.5f;        fh = 0.5f; }
+        else if (z == "bottom_right")  { fx = 0.5f;        fy = 0.5f; fw = 0.5f;        fh = 0.5f; }
+        else if (z == "top_50")        { fx = 0.0f;        fy = 0.0f; fw = 1.0f;        fh = 0.5f; }
+        else if (z == "bottom_50")     { fx = 0.0f;        fy = 0.5f; fw = 1.0f;        fh = 0.5f; }
+        else {
+            SaveConfigIni(g_iniPath, g_cfg);
+            return;
+        }
+
+        const RECT& work = mons[static_cast<size_t>(idx)];
+        int workW = static_cast<int>(work.right - work.left);
+        int workH = static_cast<int>(work.bottom - work.top);
+        int nx = static_cast<int>(work.left) + static_cast<int>(std::lround(fx * workW));
+        int ny = static_cast<int>(work.top)  + static_cast<int>(std::lround(fy * workH));
+        int nw = std::max(320, static_cast<int>(std::lround(fw * workW)));
+        int nh = std::max(200, static_cast<int>(std::lround(fh * workH)));
+        if (fx + fw > 0.99f) nw = static_cast<int>(work.right) - nx;
+        if (fy + fh > 0.99f) nh = static_cast<int>(work.bottom) - ny;
+
+        g_isFullscreen = false;
+        g_miniActive = false;
+        g_cfg.miniOverlay = false;
+        g_cfg.fullscreen = false;
+        g_cfg.windowX = nx;
+        g_cfg.windowY = ny;
+        g_cfg.width = nw;
+        g_cfg.height = nh;
+
+        DWORD style = g_cfg.borderless ? ComputeBorderlessStyle(true) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        SetWindowLongW(hwnd, GWL_STYLE, static_cast<LONG>(style));
+        SetWindowPos(hwnd, g_cfg.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                     nx, ny, nw, nh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        SaveConfigIni(g_iniPath, g_cfg);
+        g_renderer.InvalidateCache();
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
     void SaveWindowBoundsIfNeeded(HWND hwnd) {
         if (!g_cfg.rememberPosition || g_isFullscreen || g_miniActive) return;
         RECT rc{};
@@ -6451,7 +7108,7 @@ namespace {
             wx = g_cfg.windowX;
             wy = g_cfg.windowY;
         }
-        DWORD style = g_cfg.borderless ? (WS_POPUP | WS_THICKFRAME | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        DWORD style = g_cfg.borderless ? ComputeBorderlessStyle(true) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
         SetWindowLongW(hwnd, GWL_STYLE, static_cast<LONG>(style));
         SetWindowPos(hwnd, g_cfg.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, wx, wy, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
@@ -6485,7 +7142,7 @@ namespace {
             int h = std::max(240, static_cast<int>(g_savedFullRect.bottom - g_savedFullRect.top));
             if (w < 400) w = g_cfg.width;
             if (h < 240) h = g_cfg.height;
-            DWORD style = g_cfg.borderless ? (WS_POPUP | WS_THICKFRAME | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+            DWORD style = g_cfg.borderless ? ComputeBorderlessStyle(true) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
             SetWindowLongW(hwnd, GWL_STYLE, static_cast<LONG>(style));
             SetWindowPos(hwnd, g_cfg.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
                 g_savedFullRect.left, g_savedFullRect.top, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
@@ -6557,9 +7214,20 @@ namespace {
                 if (wantMini != g_miniActive) ToggleMiniOverlay(g_mainHwnd);
                 else if (wantFs && !g_isFullscreen) ToggleFullscreen(g_mainHwnd);
                 else if (!wantFs && g_isFullscreen) ToggleFullscreen(g_mainHwnd);
-                else if (!g_miniActive && !g_isFullscreen) ApplyWindowSize(g_mainHwnd, g_cfg.width, g_cfg.height);
+                else if (!g_miniActive && !g_isFullscreen) {
+                    if (!g_cfg.snapZone.empty() && g_cfg.snapZone != "none") {
+                        ApplySnapZone(g_mainHwnd, g_cfg.snapZone, g_cfg.monitorIndex);
+                    } else {
+                        ApplyWindowSize(g_mainHwnd, g_cfg.width, g_cfg.height);
+                    }
+                }
                 g_renderer.InvalidateCache();
                 InvalidateRect(g_mainHwnd, nullptr, FALSE);
+            }
+        };
+        cb.onSnap = [](const std::string& zone, int monIdx) {
+            if (g_mainHwnd) {
+                ApplySnapZone(g_mainHwnd, zone, monIdx);
             }
         };
         cb.onOpenIni = []() {
@@ -6671,6 +7339,49 @@ namespace {
         AppendMenuW(profMenu, MF_STRING | (g_cfg.quickProfile == "idle" ? MF_CHECKED : 0), IDM_PROF_IDLE, L"Idle");
         AppendMenuW(profMenu, MF_STRING | (g_cfg.quickProfile == "silent" ? MF_CHECKED : 0), IDM_PROF_SILENT, L"Silent");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(profMenu), L"Schnellprofil");
+
+        HMENU snapMenu = CreatePopupMenu();
+        auto addSnap = [&](UINT id, const char* key, const wchar_t* label) {
+            AppendMenuW(snapMenu, MF_STRING | (g_cfg.snapZone == key ? MF_CHECKED : 0), id, label);
+        };
+        addSnap(IDM_SNAP_NONE,      "none",          L"Frei (Standard)");
+        addSnap(IDM_SNAP_FULL,      "full",          L"Arbeitsbereich voll (mit Taskleiste)");
+        AppendMenuW(snapMenu, MF_SEPARATOR, 0, nullptr);
+        addSnap(IDM_SNAP_L50,       "left_50",       L"50/50 · Linke Hälfte");
+        addSnap(IDM_SNAP_R50,       "right_50",      L"50/50 · Rechte Hälfte");
+        addSnap(IDM_SNAP_L67,       "left_67",       L"67/33 · Links groß (67%)");
+        addSnap(IDM_SNAP_R33,       "right_33",      L"67/33 · Rechts schmal (33%)");
+        AppendMenuW(snapMenu, MF_SEPARATOR, 0, nullptr);
+        addSnap(IDM_SNAP_TL,        "top_left",      L"Ecke · Oben links");
+        addSnap(IDM_SNAP_TR,        "top_right",     L"Ecke · Oben rechts");
+        addSnap(IDM_SNAP_BL,        "bottom_left",   L"Ecke · Unten links");
+        addSnap(IDM_SNAP_BR,        "bottom_right",  L"Ecke · Unten rechts");
+        AppendMenuW(snapMenu, MF_SEPARATOR, 0, nullptr);
+        addSnap(IDM_SNAP_COL_L,     "col_left",      L"3 Spalten · Links");
+        addSnap(IDM_SNAP_COL_C,     "col_center",    L"3 Spalten · Mitte");
+        addSnap(IDM_SNAP_COL_R,     "col_right",     L"3 Spalten · Rechts");
+        AppendMenuW(snapMenu, MF_SEPARATOR, 0, nullptr);
+        addSnap(IDM_SNAP_S25_L,     "side_left_25",  L"25/50/25 · Links (25%)");
+        addSnap(IDM_SNAP_CENTER_50, "center_50",     L"25/50/25 · Mitte (50%)");
+        addSnap(IDM_SNAP_S25_R,     "side_right_25", L"25/50/25 · Rechts (25%)");
+        AppendMenuW(snapMenu, MF_SEPARATOR, 0, nullptr);
+        addSnap(IDM_SNAP_TOP_50,    "top_50",        L"Oben (50%)");
+        addSnap(IDM_SNAP_BOT_50,    "bottom_50",     L"Unten (50%)");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(snapMenu), L"Bildschirm platzieren");
+
+        auto mons = EnumMonitorsSorted();
+        if (mons.size() > 1) {
+            HMENU monMenu = CreatePopupMenu();
+            for (size_t i = 0; i < mons.size() && i < 8; ++i) {
+                wchar_t mlbl[64] = {};
+                int mw = static_cast<int>(mons[i].right - mons[i].left);
+                int mh = static_cast<int>(mons[i].bottom - mons[i].top);
+                swprintf_s(mlbl, L"Monitor %zu (%d × %d)", i + 1, mw, mh);
+                UINT fl = MF_STRING | (static_cast<int>(i) == g_cfg.monitorIndex ? MF_CHECKED : 0);
+                AppendMenuW(monMenu, fl, IDM_MON_BASE + static_cast<UINT>(i), mlbl);
+            }
+            AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(monMenu), L"Monitor wechseln");
+        }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, IDM_RES_1080, L"1920 x 1080 (Full HD)");
         AppendMenuW(menu, MF_STRING, IDM_RES_1440, L"2560 x 1440 (QHD)");
@@ -6783,6 +7494,20 @@ namespace {
                 g_renderer.Render(g_cfg, g_snapshot);
                 EndPaint(hwnd, &ps);
                 return 0;
+            }
+            case WM_NCCALCSIZE: {
+                if (wParam == TRUE && (g_cfg.borderless || g_miniActive) && !g_isFullscreen) {
+                    if (IsZoomed(hwnd)) {
+                        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+                        MONITORINFO mi{};
+                        mi.cbSize = sizeof(mi);
+                        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                            params->rgrc[0] = mi.rcWork;
+                        }
+                    }
+                    return 0;
+                }
+                break;
             }
             case WM_NCHITTEST: {
                 if ((g_cfg.borderless || g_miniActive) && !g_isFullscreen) {
@@ -6921,12 +7646,12 @@ namespace {
                     case IDM_ADMIN:
                         if (RelaunchAsAdmin(hwnd)) DestroyWindow(hwnd);
                         break;
-                    case IDM_RES_1080: ApplyWindowSize(hwnd, 1920, 1080); SaveConfigIni(g_iniPath, g_cfg); break;
-                    case IDM_RES_1440: ApplyWindowSize(hwnd, 2560, 1440); SaveConfigIni(g_iniPath, g_cfg); break;
-                    case IDM_RES_720:  ApplyWindowSize(hwnd, 1280, 720);  SaveConfigIni(g_iniPath, g_cfg); break;
-                    case IDM_RES_1024: ApplyWindowSize(hwnd, 1024, 600);  SaveConfigIni(g_iniPath, g_cfg); break;
-                    case IDM_RES_800:  ApplyWindowSize(hwnd, 800, 480);   SaveConfigIni(g_iniPath, g_cfg); break;
-                    case IDM_RES_WIDE: ApplyWindowSize(hwnd, 1920, 480);  SaveConfigIni(g_iniPath, g_cfg); break;
+                    case IDM_RES_1080: g_cfg.snapZone = "none"; ApplyWindowSize(hwnd, 1920, 1080); SaveConfigIni(g_iniPath, g_cfg); break;
+                    case IDM_RES_1440: g_cfg.snapZone = "none"; ApplyWindowSize(hwnd, 2560, 1440); SaveConfigIni(g_iniPath, g_cfg); break;
+                    case IDM_RES_720:  g_cfg.snapZone = "none"; ApplyWindowSize(hwnd, 1280, 720);  SaveConfigIni(g_iniPath, g_cfg); break;
+                    case IDM_RES_1024: g_cfg.snapZone = "none"; ApplyWindowSize(hwnd, 1024, 600);  SaveConfigIni(g_iniPath, g_cfg); break;
+                    case IDM_RES_800:  g_cfg.snapZone = "none"; ApplyWindowSize(hwnd, 800, 480);   SaveConfigIni(g_iniPath, g_cfg); break;
+                    case IDM_RES_WIDE: g_cfg.snapZone = "none"; ApplyWindowSize(hwnd, 1920, 480);  SaveConfigIni(g_iniPath, g_cfg); break;
                     case IDM_FULLSCREEN: ToggleFullscreen(hwnd); break;
                     case IDM_TOPMOST:
                         g_cfg.alwaysOnTop = !g_cfg.alwaysOnTop;
@@ -6939,7 +7664,11 @@ namespace {
                             LoadConfigIni(g_iniPath, g_cfg);
                         }
                         g_workerCv.notify_all();
-                        ApplyWindowSize(hwnd, g_cfg.width, g_cfg.height);
+                        if (!g_cfg.snapZone.empty() && g_cfg.snapZone != "none") {
+                            ApplySnapZone(hwnd, g_cfg.snapZone, g_cfg.monitorIndex);
+                        } else {
+                            ApplyWindowSize(hwnd, g_cfg.width, g_cfg.height);
+                        }
                         g_renderer.InvalidateCache();
                         InvalidateRect(hwnd, nullptr, FALSE);
                         break;
@@ -6947,7 +7676,34 @@ namespace {
                     case IDM_PROF_GAME:   ApplyQuickProfileMain("gaming"); break;
                     case IDM_PROF_IDLE:   ApplyQuickProfileMain("idle"); break;
                     case IDM_PROF_SILENT: ApplyQuickProfileMain("silent"); break;
+                    case IDM_SNAP_NONE:      ApplySnapZone(hwnd, "none", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_FULL:      ApplySnapZone(hwnd, "full", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_L50:       ApplySnapZone(hwnd, "left_50", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_R50:       ApplySnapZone(hwnd, "right_50", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_L67:       ApplySnapZone(hwnd, "left_67", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_R33:       ApplySnapZone(hwnd, "right_33", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_TL:        ApplySnapZone(hwnd, "top_left", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_TR:        ApplySnapZone(hwnd, "top_right", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_BL:        ApplySnapZone(hwnd, "bottom_left", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_BR:        ApplySnapZone(hwnd, "bottom_right", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_COL_L:     ApplySnapZone(hwnd, "col_left", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_COL_C:     ApplySnapZone(hwnd, "col_center", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_COL_R:     ApplySnapZone(hwnd, "col_right", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_S25_L:     ApplySnapZone(hwnd, "side_left_25", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_CENTER_50: ApplySnapZone(hwnd, "center_50", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_S25_R:     ApplySnapZone(hwnd, "side_right_25", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_TOP_50:    ApplySnapZone(hwnd, "top_50", g_cfg.monitorIndex); break;
+                    case IDM_SNAP_BOT_50:    ApplySnapZone(hwnd, "bottom_50", g_cfg.monitorIndex); break;
                     case IDM_EXIT: DestroyWindow(hwnd); break;
+                    default: {
+                        UINT cmdId = LOWORD(wParam);
+                        if (cmdId >= IDM_MON_BASE && cmdId < IDM_MON_BASE + 8) {
+                            int targetMon = static_cast<int>(cmdId - IDM_MON_BASE);
+                            std::string targetZone = (g_cfg.snapZone.empty() || g_cfg.snapZone == "none") ? "full" : g_cfg.snapZone;
+                            ApplySnapZone(hwnd, targetZone, targetMon);
+                        }
+                        break;
+                    }
                 }
                 return 0;
             }
@@ -6988,7 +7744,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     wc.lpszClassName = L"PCMonitorStudioWindow";
     RegisterClassExW(&wc);
 
-    DWORD style = g_cfg.borderless ? (WS_POPUP | WS_THICKFRAME) : WS_OVERLAPPEDWINDOW;
+    DWORD style = g_cfg.borderless ? ComputeBorderlessStyle(false) : WS_OVERLAPPEDWINDOW;
     DWORD exStyle = g_cfg.alwaysOnTop ? WS_EX_TOPMOST : 0;
 
     int startX = CW_USEDEFAULT, startY = CW_USEDEFAULT;
@@ -7008,6 +7764,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
         nullptr, nullptr, hInstance, nullptr
     );
     if (!hwnd) return 1;
+
+    if (!g_cfg.fullscreen && !g_cfg.miniOverlay && !g_cfg.snapZone.empty() && g_cfg.snapZone != "none") {
+        ApplySnapZone(hwnd, g_cfg.snapZone, g_cfg.monitorIndex);
+    }
 
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
@@ -7049,6 +7809,11 @@ Ein schnelles, natives **C++17 Hardware-Monitoring-Panel** mit **Direct2D & Dire
 - **System-Tray-Icon**: Linksklick zeigt das Fenster, Rechtsklick öffnet das Schnellmenü (Mini-Overlay, Autostart, Admin-Neustart, Beenden).
 - **R**: \`config.ini\` live neu laden (ohne Neustart!).
 - **Esc**: Programm beenden.
+
+## FPS ohne RivaTuner (RTSS) messen (nativ per Windows ETW)
+Die C++-App nutzt direkt **Windows ETW** (\`Microsoft-Windows-DXGI\` + \`Microsoft-Windows-D3D9\`), um echte **FPS & 1% Low** für DX9, DX10, DX11, DX12, Vulkan und OpenGL **komplett ohne RivaTuner Statistics Server (RTSS)** auszulesen – ohne DLL-Injection und Anti-Cheat-sicher (gleiches Verfahren wie PresentMon / Xbox Game Bar).
+- **Wichtig:** Für ETW einmalig **„Als Admin neu starten“** (Einstellungen / Rechtsklick-Menü) oder **„Admin beim Start“** aktivieren. Danach erscheint unter \`FPS\` automatisch **\`ETW\`**.
+- Falls RTSS oder LibreHardwareMonitor zusätzlich laufen, dienen sie als automatischer Fallback.
 
 ## Exakte Ryzen / Radeon Temperaturen, VRAM & Lüfter-RPM
 Standardmäßig liest die App CPU-Last, RAM, **systemweites VRAM** (PDH \`GPU Adapter Memory\\Dedicated Usage\`), GPU-Last (PDH 3D-Engine), Netzwerk-Download/Upload, Laufwerke, Lautstärke, Uhrzeit und Monitor-Hz direkt über native Windows-APIs.

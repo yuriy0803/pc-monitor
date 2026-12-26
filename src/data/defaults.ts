@@ -722,6 +722,8 @@ net_up=${config.theme.netUp}
 
 [Windows]
 remember_position=${config.rememberPosition ? 1 : 0}
+snap_zone=${config.snapZone ?? 'none'}
+monitor_index=${config.monitorIndex ?? 0}
 window_x=-1
 window_y=-1
 enable_tray=${config.enableTrayIcon ? 1 : 0}
@@ -889,6 +891,11 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'net_up') { next.theme.netUp = val; applied++; }
     } else if (section === 'Windows') {
       if (key === 'remember_position') { next.rememberPosition = toBool(val); applied++; }
+      else if (key === 'snap_zone' && val) { next.snapZone = val; applied++; }
+      else if (key === 'monitor_index') {
+        const mi = parseInt(val, 10);
+        if (!Number.isNaN(mi) && mi >= 0 && mi <= 8) { next.monitorIndex = mi; applied++; }
+      }
       else if (key === 'enable_tray') { next.enableTrayIcon = toBool(val); applied++; }
       else if (key === 'close_to_tray') { next.closeToTray = toBool(val); applied++; }
       else if (key === 'autostart') { next.autostartWindows = toBool(val); applied++; }
