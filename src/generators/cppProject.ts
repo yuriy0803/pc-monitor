@@ -67,6 +67,7 @@ target_link_libraries(PCMonitorStudio PRIVATE
     d2d1
     dwrite
     dwmapi
+    comdlg32
     pdh
     dxgi
     iphlpapi
@@ -119,7 +120,7 @@ if %ERRORLEVEL%==0 (
     g++ -std=c++17 -O2 -mwindows -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 ^
         src/main.cpp src/telemetry.cpp src/renderer.cpp src/settings_ui.cpp ^
         -o build/PCMonitorStudio.exe ^
-        -ld2d1 -ldwrite -ldwmapi -lpdh -ldxgi -liphlpapi -lws2_32 -lole32 -lwinhttp -lwinmm -luser32 -lgdi32 -ladvapi32 -lshell32 -loleaut32
+        -ld2d1 -ldwrite -ldwmapi -lcomdlg32 -lpdh -ldxgi -liphlpapi -lws2_32 -lole32 -lwinhttp -lwinmm -luser32 -lgdi32 -ladvapi32 -lshell32 -loleaut32
     if %ERRORLEVEL% neq 0 goto :error
     copy /Y config.ini build\\config.ini >nul
     echo.
@@ -241,6 +242,13 @@ struct MonitorConfig {
     bool showDriveIo = ${config.showDriveIo ? 'true' : 'false'};
     bool showGpuFanPct = ${config.showGpuFanPct ? 'true' : 'false'};
     bool showTempSparkline = ${config.showTempSparkline ? 'true' : 'false'};
+    bool showMemClock = ${config.showMemClock !== false ? 'true' : 'false'};
+    bool showVoltages = ${config.showVoltages !== false ? 'true' : 'false'};
+    bool swapTopRow = ${config.swapTopRow ? 'true' : 'false'};
+    bool swapMidRow = ${config.swapMidRow ? 'true' : 'false'};
+    std::string rowOrder = "${(config.rowOrder && config.rowOrder.length === 3 ? config.rowOrder : ['top', 'mid', 'bot']).join(',')}";
+    std::string botCardOrder = "${(config.botCardOrder && config.botCardOrder.length === 3 ? config.botCardOrder : ['ram', 'net', 'storage']).join(',')}";
+    std::string quickProfile = "${config.activeQuickProfile ?? 'standard'}";
     std::wstring hiddenDrives = L"${escapeCppWide(config.drives.filter((d) => d.enabled === false).map((d) => d.label.replace(/\\+$/, '')).join(','))}";
 
     // Windows-Integration
@@ -287,6 +295,9 @@ ${config.autoDetectHardware ? '' : drivesDefault}
     float loadCritPct = ${config.loadCritPct.toFixed(1)}f;
     float fanWarnRpm = ${config.fanWarnRpm.toFixed(1)}f;
     float fanCritRpm = ${config.fanCritRpm.toFixed(1)}f;
+    bool tempAlertsEnabled = ${config.tempAlertsEnabled !== false ? 'true' : 'false'};
+    bool tempAlertHighlight = ${config.tempAlertHighlight !== false ? 'true' : 'false'};
+    bool tempAlertToast = ${config.tempAlertToast !== false ? 'true' : 'false'};
 
     // Farben (aus dem Studio uebernommen)
     ColorRGB background  = {${hexToFloatRgb(config.theme.background)}};  // ${hexToUInt(config.theme.background)}
@@ -436,6 +447,13 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "show_drive_io") cfg.showDriveIo = (val == "1" || val == "true");
                 else if (key == "show_gpu_fan_pct") cfg.showGpuFanPct = (val == "1" || val == "true");
                 else if (key == "show_temp_sparkline") cfg.showTempSparkline = (val == "1" || val == "true");
+                else if (key == "show_mem_clock") cfg.showMemClock = (val == "1" || val == "true");
+                else if (key == "show_voltages") cfg.showVoltages = (val == "1" || val == "true");
+                else if (key == "swap_top_row") cfg.swapTopRow = (val == "1" || val == "true");
+                else if (key == "swap_mid_row") cfg.swapMidRow = (val == "1" || val == "true");
+                else if (key == "row_order" && !val.empty()) cfg.rowOrder = val;
+                else if (key == "bot_order" && !val.empty()) cfg.botCardOrder = val;
+                else if (key == "quick_profile" && !val.empty()) cfg.quickProfile = val;
                 else if (key == "hidden_drives") cfg.hiddenDrives = Utf8ToWide(val);
                 else if (key == "card_radius") cfg.cardRadius = std::stof(val);
                 else if (key == "border_width") cfg.borderWidth = std::stof(val);
@@ -475,6 +493,9 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "load_crit_pct") cfg.loadCritPct = std::stof(val);
                 else if (key == "fan_warn_rpm") cfg.fanWarnRpm = std::stof(val);
                 else if (key == "fan_crit_rpm") cfg.fanCritRpm = std::stof(val);
+                else if (key == "temp_alerts_enabled") cfg.tempAlertsEnabled = (val == "1" || val == "true");
+                else if (key == "temp_alert_highlight") cfg.tempAlertHighlight = (val == "1" || val == "true");
+                else if (key == "temp_alert_toast") cfg.tempAlertToast = (val == "1" || val == "true");
             } else if (section == "Colors") {
                 if (key == "background") cfg.background = ColorFromHex(val, cfg.background);
                 else if (key == "card_bg") cfg.cardBg = ColorFromHex(val, cfg.cardBg);
@@ -568,6 +589,13 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "show_drive_io=" << (cfg.showDriveIo ? 1 : 0) << "\\n";
     file << "show_gpu_fan_pct=" << (cfg.showGpuFanPct ? 1 : 0) << "\\n";
     file << "show_temp_sparkline=" << (cfg.showTempSparkline ? 1 : 0) << "\\n";
+    file << "show_mem_clock=" << (cfg.showMemClock ? 1 : 0) << "\\n";
+    file << "show_voltages=" << (cfg.showVoltages ? 1 : 0) << "\\n";
+    file << "swap_top_row=" << (cfg.swapTopRow ? 1 : 0) << "\\n";
+    file << "swap_mid_row=" << (cfg.swapMidRow ? 1 : 0) << "\\n";
+    file << "row_order=" << cfg.rowOrder << "\\n";
+    file << "bot_order=" << cfg.botCardOrder << "\\n";
+    file << "quick_profile=" << cfg.quickProfile << "\\n";
     file << "hidden_drives=" << WideToUtf8(cfg.hiddenDrives) << "\\n";
     file << "card_radius=" << cfg.cardRadius << "\\n";
     file << "border_width=" << cfg.borderWidth << "\\n";
@@ -601,7 +629,10 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "load_warn_pct=" << cfg.loadWarnPct << "\\n";
     file << "load_crit_pct=" << cfg.loadCritPct << "\\n";
     file << "fan_warn_rpm=" << cfg.fanWarnRpm << "\\n";
-    file << "fan_crit_rpm=" << cfg.fanCritRpm << "\\n\\n";
+    file << "fan_crit_rpm=" << cfg.fanCritRpm << "\\n";
+    file << "temp_alerts_enabled=" << (cfg.tempAlertsEnabled ? 1 : 0) << "\\n";
+    file << "temp_alert_highlight=" << (cfg.tempAlertHighlight ? 1 : 0) << "\\n";
+    file << "temp_alert_toast=" << (cfg.tempAlertToast ? 1 : 0) << "\\n\\n";
 
     file << "[Colors]\\n";
     file << "background=" << ColorToHex(cfg.background) << "\\n";
@@ -675,6 +706,7 @@ struct TelemetrySnapshot {
     float cpuPeakTempC = 0.0f;
     float cpuClockMhz = 0.0f;
     float cpuFanRpm = 0.0f;
+    float cpuVoltageV = 0.0f;
 
     // GPU
     float gpuLoad = 0.0f;
@@ -683,6 +715,8 @@ struct TelemetrySnapshot {
     float gpuHotspotC = 0.0f;
     float gpuPeakTempC = 0.0f;
     float gpuClockMhz = 0.0f;
+    float gpuMemClockMhz = 0.0f;
+    float gpuVoltageV = 0.0f;
     float gpuFanRpm = 0.0f;
     float gpuFanPct = 0.0f;
     bool gpuFanFromSensor = false;
@@ -1312,6 +1346,7 @@ namespace {
 
         if (tl == "temperatures" || tl == "temperaturen") grp = "temperatures";
         else if (tl == "clocks" || tl == "taktraten" || tl == "takt") grp = "clocks";
+        else if (tl == "voltages" || tl == "spannungen" || tl == "spannung") grp = "voltages";
         else if (tl == "load" || tl == "auslastung" || tl == "last") grp = "load";
         else if (tl == "powers" || tl == "leistungen" || tl == "leistung") grp = "powers";
         else if (tl == "fans" || tl.find("fter") != std::string::npos) grp = "fans";
@@ -1325,6 +1360,7 @@ namespace {
                 bool isTemp = (grp == "temperatures") || vl.find("°c") != std::string::npos || vl.find("\\xC2\\xB0" "c") != std::string::npos;
                 bool isPower = (grp == "powers") || (vl.find(" w") != std::string::npos);
                 bool isMhz = (grp == "clocks") || (vl.find("mhz") != std::string::npos);
+                bool isVolt = (grp == "voltages") || (vl.find(" v") != std::string::npos);
                 bool isRpm = (grp == "fans") || (vl.find("rpm") != std::string::npos) || (vl.find("u/min") != std::string::npos);
                 bool isPct = (grp == "load") || (grp == "controls") || (vl.find("%") != std::string::npos);
                 bool isData = (grp == "data") || (vl.find("mb") != std::string::npos) || (vl.find("gb") != std::string::npos) || (vl.find("mib") != std::string::npos) || (vl.find("gib") != std::string::npos);
@@ -1336,6 +1372,8 @@ namespace {
                         out.cpuPowerW = v;
                     } else if (isMhz && (tl.find("cores (average)") != std::string::npos || tl == "cpu core #1" || tl == "core #1")) {
                         out.cpuClockMhz = v;
+                    } else if (isVolt && v > 0.4f && v < 2.1f && (tl.find("core (svi") != std::string::npos || tl.find("vcore") != std::string::npos || tl == "cpu core" || tl == "core #1")) {
+                        out.cpuVoltageV = v;
                     } else if (isRpm && (tl.find("cpu fan") != std::string::npos || tl.find("aio") != std::string::npos || tl == "fan #1")) {
                         out.cpuFanRpm = v;
                     }
@@ -1346,8 +1384,12 @@ namespace {
                         out.gpuTempC = v; flags.foundTemp = true;
                     } else if (isPower && (tl.find("package") != std::string::npos || tl.find("power") != std::string::npos || tl.find("board") != std::string::npos)) {
                         out.gpuPowerW = v;
+                    } else if (isMhz && (tl == "gpu memory" || tl.find("memory clock") != std::string::npos || tl.find("vram clock") != std::string::npos)) {
+                        out.gpuMemClockMhz = v;
                     } else if (isMhz && (tl == "gpu core" || tl == "gpu clock" || tl.find("gpu core") != std::string::npos)) {
                         out.gpuClockMhz = v;
+                    } else if (isVolt && v > 0.4f && v < 2.0f && (tl.find("gpu core") != std::string::npos || tl.find("core voltage") != std::string::npos || tl == "gpu")) {
+                        out.gpuVoltageV = v;
                     } else if (isRpm && (grp == "fans" || tl.find("fan") != std::string::npos || tl == "gpu")) {
                         flags.foundGpuFanRpm = true;
                         flags.gpuFanRpm = std::max(flags.gpuFanRpm, v);
@@ -3742,22 +3784,69 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
 
     const float topH = (topCount > 0) ? 190.0f : 0.0f;
     const float botH = (botCount > 0) ? ((midCount == 0) ? (BASE_H - pad * 2.0f - (topCount > 0 ? topH + gap : 0.0f)) : 256.0f) : 0.0f;
-    const float midTop = pad + (topCount > 0 ? (topH + gap) : 0.0f);
-    const float midBot = BASE_H - pad - (botCount > 0 ? (botH + gap) : 0.0f);
     const float innerW = BASE_W - pad * 2.0f;
+    const float availHAll = BASE_H - pad * 2.0f;
+    const int activeRows = (topCount > 0 ? 1 : 0) + (midCount > 0 ? 1 : 0) + (botCount > 0 ? 1 : 0);
+    const float totalRowGaps = activeRows > 1 ? gap * static_cast<float>(activeRows - 1) : 0.0f;
+    const float midHComputed = (midCount > 0) ? std::max(240.0f, availHAll - topH - botH - totalRowGaps) : 0.0f;
+
+    // Flexible row order from config.ini (e.g. "top,mid,bot")
+    std::vector<std::string> rOrder;
+    {
+        std::stringstream rss(cfg.rowOrder);
+        std::string tok;
+        while (std::getline(rss, tok, ',')) {
+            tok = TrimStr(tok);
+            if ((tok == "top" || tok == "mid" || tok == "bot") &&
+                std::find(rOrder.begin(), rOrder.end(), tok) == rOrder.end()) {
+                rOrder.push_back(tok);
+            }
+        }
+        for (const char* def : { "top", "mid", "bot" }) {
+            if (std::find(rOrder.begin(), rOrder.end(), def) == rOrder.end()) rOrder.push_back(def);
+        }
+    }
+    float topRowY = pad, midTop = pad, midBot = pad + midHComputed, botTop = pad;
+    {
+        float curY = pad;
+        for (const auto& rk : rOrder) {
+            if (rk == "top" && topCount > 0) { topRowY = curY; curY += topH + gap; }
+            else if (rk == "mid" && midCount > 0) { midTop = curY; midBot = curY + midHComputed; curY += midHComputed + gap; }
+            else if (rk == "bot" && botCount > 0) { botTop = curY; curY += botH + gap; }
+        }
+    }
+
+    auto drawAlertOutline = [&](const D2D1_RECT_F& r, int level) {
+        if (!cfg.tempAlertsEnabled || !cfg.tempAlertHighlight || level <= 0) return;
+        ColorRGB col = (level >= 2) ? cfg.barCrit : cfg.barWarn;
+        brush_->SetColor(ToD2D(col, level >= 2 ? 0.24f : 0.13f));
+        target_->DrawRoundedRectangle(D2D1::RoundedRect(r, cfg.cardRadius, cfg.cardRadius), brush_, level >= 2 ? 8.0f : 5.0f);
+        brush_->SetColor(ToD2D(col, level >= 2 ? 0.92f : 0.65f));
+        target_->DrawRoundedRectangle(D2D1::RoundedRect(r, cfg.cardRadius, cfg.cardRadius), brush_, std::max(2.0f, cfg.borderWidth));
+    };
+
     wchar_t buf[128] = {};
     bool gearPlaced = false;
 
-    // 1. Oben: Uhrzeit/Mainboard (0.92fr) + FPS/Graph (1.08fr)
+    // 1. Uhrzeit/Mainboard (0.92fr) + FPS/Graph (1.08fr)
     if (topCount > 0) {
         const float topAvail = innerW - gap * static_cast<float>(topCount - 1);
         float clockW = (topCount == 2) ? (topAvail * (0.92f / 2.0f)) : topAvail;
         float fpsW = (topCount == 2) ? (topAvail - clockW) : topAvail;
-        float tx = pad;
+        float clockX = pad;
+        float fpsX = pad;
+        if (topCount == 2) {
+            if (cfg.swapTopRow) {
+                fpsX = pad;
+                clockX = pad + fpsW + gap;
+            } else {
+                clockX = pad;
+                fpsX = pad + clockW + gap;
+            }
+        }
 
         if (cfg.showClockCard) {
-            D2D1_RECT_F cTopL = D2D1::RectF(tx, pad, tx + clockW, pad + topH);
-            tx += clockW + gap;
+            D2D1_RECT_F cTopL = D2D1::RectF(clockX, topRowY, clockX + clockW, topRowY + topH);
             DrawCard(cTopL, cfg);
 
             float clockRight = cTopL.left + (cfg.showSeconds ? 360.0f : 335.0f);
@@ -3797,7 +3886,7 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         }
 
         if (cfg.showFpsCard) {
-            D2D1_RECT_F cTopR = D2D1::RectF(tx, pad, tx + fpsW, pad + topH);
+            D2D1_RECT_F cTopR = D2D1::RectF(fpsX, topRowY, fpsX + fpsW, topRowY + topH);
             DrawCard(cTopR, cfg);
 
             swprintf_s(buf, L"%d", static_cast<int>(std::round(data.fps)));
@@ -3835,18 +3924,29 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         }
     }
 
-    // 2. Mitte: CPU + GPU (dynamische Breite!)
+    // 2. Mitte: CPU + GPU (dynamische Breite & tauschbare Reihenfolge)
     if (midCount > 0) {
         float midW = (innerW - gap * static_cast<float>(midCount - 1)) / static_cast<float>(midCount);
-        float mx = pad;
+        float cpuX = pad;
+        float gpuX = pad;
+        if (midCount == 2) {
+            if (cfg.swapMidRow) {
+                gpuX = pad;
+                cpuX = pad + midW + gap;
+            } else {
+                cpuX = pad;
+                gpuX = pad + midW + gap;
+            }
+        }
         float midH = midBot - midTop;
         const float gaugeSize = 350.0f;
         const float barH = isModern ? 16.0f : 24.0f;
 
         if (cfg.showCpuCard) {
-            D2D1_RECT_F cCpu = D2D1::RectF(mx, midTop, mx + midW, midBot);
-            mx += midW + gap;
+            D2D1_RECT_F cCpu = D2D1::RectF(cpuX, midTop, cpuX + midW, midBot);
             DrawCard(cCpu, cfg);
+            int cpuAlertLvl = (data.cpuTempC >= cfg.tempCritC) ? 2 : (data.cpuTempC >= cfg.tempWarnC ? 1 : 0);
+            drawAlertOutline(cCpu, cpuAlertLvl);
 
             // Header
             float cpuTitleX = cCpu.left + 40.0f;
@@ -3856,8 +3956,16 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
             }
             float cpuTitleRight = (isEnhanced && cfg.showPeakValues) ? (cCpu.right - 140.0f) : (cCpu.right - 40.0f);
             DrawTextStr(data.cpuName, D2D1::RectF(cpuTitleX, cCpu.top + 24, cpuTitleRight, cCpu.top + 66), fmtTitle_, cfg.textPrimary);
-            swprintf_s(buf, L"Prozessor  ·  Max %d MHz", static_cast<int>(std::round(cfg.cpuMaxClockMhz)));
-            DrawTextStr(buf, D2D1::RectF(cpuTitleX, cCpu.top + 62, cpuTitleRight, cCpu.top + 88), fmtSubtitle_, cfg.textMuted);
+            std::wstring cpuSub = L"Prozessor";
+            if (cfg.cpuMaxClockMhz > 100.0f) {
+                cpuSub += L"  ·  Max " + std::to_wstring(static_cast<int>(std::round(cfg.cpuMaxClockMhz))) + L" MHz";
+            }
+            if (cfg.showVoltages && data.cpuVoltageV > 0.05f) {
+                wchar_t vbuf[32] = {};
+                swprintf_s(vbuf, L"  ·  %.2f V", data.cpuVoltageV);
+                cpuSub += vbuf;
+            }
+            DrawTextStr(cpuSub, D2D1::RectF(cpuTitleX, cCpu.top + 62, cpuTitleRight, cCpu.top + 88), fmtSubtitle_, cfg.textMuted);
             if (isEnhanced && cfg.showPeakValues) {
                 DrawTextStr(L"Peak", D2D1::RectF(cCpu.right - 135, cCpu.top + 26, cCpu.right - 40, cCpu.top + 48), fmtTinyRight_, cfg.textMuted);
                 swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.cpuPeakTempC)));
@@ -3908,8 +4016,12 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         }
 
         if (cfg.showGpuCard) {
-            D2D1_RECT_F cGpu = D2D1::RectF(mx, midTop, mx + midW, midBot);
+            D2D1_RECT_F cGpu = D2D1::RectF(gpuX, midTop, gpuX + midW, midBot);
             DrawCard(cGpu, cfg);
+            int gpuAlertLvl = (data.gpuTempC >= cfg.tempCritC || data.gpuHotspotC >= cfg.tempCritC + 12.0f)
+                ? 2
+                : ((data.gpuTempC >= cfg.tempWarnC || data.gpuHotspotC >= cfg.tempWarnC + 10.0f) ? 1 : 0);
+            drawAlertOutline(cGpu, gpuAlertLvl);
 
             // Header
             float gpuTitleX = cGpu.left + 40.0f;
@@ -3919,8 +4031,16 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
             }
             float gpuTitleRight = (isEnhanced && cfg.showPeakValues) ? (cGpu.right - 140.0f) : (cGpu.right - 40.0f);
             DrawTextStr(data.gpuName, D2D1::RectF(gpuTitleX, cGpu.top + 24, gpuTitleRight, cGpu.top + 66), fmtTitle_, cfg.textPrimary);
-            swprintf_s(buf, L"Grafikkarte  ·  %.0f GB VRAM", data.gpuVramTotalMb / 1024.0f);
-            DrawTextStr(buf, D2D1::RectF(gpuTitleX, cGpu.top + 62, gpuTitleRight, cGpu.top + 88), fmtSubtitle_, cfg.textMuted);
+            std::wstring gpuSub = L"Grafikkarte  ·  " + std::to_wstring(static_cast<int>(std::round(data.gpuVramTotalMb / 1024.0f))) + L" GB VRAM";
+            if (cfg.showMemClock && data.gpuMemClockMhz > 1.0f) {
+                gpuSub += L"  ·  " + std::to_wstring(static_cast<int>(std::round(data.gpuMemClockMhz))) + L" MHz";
+            }
+            if (cfg.showVoltages && data.gpuVoltageV > 0.05f) {
+                wchar_t vbuf[32] = {};
+                swprintf_s(vbuf, L"  ·  %.2f V", data.gpuVoltageV);
+                gpuSub += vbuf;
+            }
+            DrawTextStr(gpuSub, D2D1::RectF(gpuTitleX, cGpu.top + 62, gpuTitleRight, cGpu.top + 88), fmtSubtitle_, cfg.textMuted);
             if (isEnhanced && cfg.showPeakValues) {
                 DrawTextStr(L"Hotspot", D2D1::RectF(cGpu.right - 135, cGpu.top + 26, cGpu.right - 40, cGpu.top + 48), fmtTinyRight_, cfg.textMuted);
                 swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.gpuHotspotC)));
@@ -4004,19 +4124,41 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         }
     }
 
-    // 3. Unten: RAM (0.88fr) + Netzwerk (1.02fr) + Speicher (1.10fr)
+    // 3. Unten: RAM (0.88fr) + Netzwerk (1.02fr) + Speicher (1.10fr) in flexibler Reihenfolge
     if (botCount > 0) {
         const float botAvail = innerW - gap * static_cast<float>(botCount - 1);
         float ramW = (botCount == 3) ? (botAvail * (0.88f / 3.0f)) : (botAvail / static_cast<float>(botCount));
         float netW = (botCount == 3) ? (botAvail * (1.02f / 3.0f)) : (botAvail / static_cast<float>(botCount));
         float stoW = (botCount == 3) ? (botAvail - ramW - netW) : (botAvail / static_cast<float>(botCount));
-        float bx = pad;
-        float botTop = BASE_H - pad - botH;
-        float botBottom = BASE_H - pad;
+        float botBottom = botTop + botH;
+
+        std::vector<std::string> bOrder;
+        {
+            std::stringstream bss(cfg.botCardOrder);
+            std::string tok;
+            while (std::getline(bss, tok, ',')) {
+                tok = TrimStr(tok);
+                if ((tok == "ram" || tok == "net" || tok == "storage") &&
+                    std::find(bOrder.begin(), bOrder.end(), tok) == bOrder.end()) {
+                    bOrder.push_back(tok);
+                }
+            }
+            for (const char* def : { "ram", "net", "storage" }) {
+                if (std::find(bOrder.begin(), bOrder.end(), def) == bOrder.end()) bOrder.push_back(def);
+            }
+        }
+        float ramX = pad, netX = pad, stoX = pad;
+        {
+            float bx = pad;
+            for (const auto& bk : bOrder) {
+                if (bk == "ram" && cfg.showRamCard) { ramX = bx; bx += ramW + gap; }
+                else if (bk == "net" && cfg.showNetworkCard) { netX = bx; bx += netW + gap; }
+                else if (bk == "storage" && cfg.showStorageCard) { stoX = bx; bx += stoW + gap; }
+            }
+        }
 
         if (cfg.showRamCard) {
-            D2D1_RECT_F cRam = D2D1::RectF(bx, botTop, bx + ramW, botBottom);
-            bx += ramW + gap;
+            D2D1_RECT_F cRam = D2D1::RectF(ramX, botTop, ramX + ramW, botBottom);
             DrawCard(cRam, cfg);
             ColorRGB ramCol = GetSemanticColor(cfg, data.ramLoad, cfg.loadWarnPct, cfg.loadCritPct);
 
@@ -4067,8 +4209,7 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         }
 
         if (cfg.showNetworkCard) {
-            D2D1_RECT_F cNet = D2D1::RectF(bx, botTop, bx + netW, botBottom);
-            bx += netW + gap;
+            D2D1_RECT_F cNet = D2D1::RectF(netX, botTop, netX + netW, botBottom);
             DrawCard(cNet, cfg);
 
             float netTitleX = cNet.left + 32.0f;
@@ -4109,7 +4250,7 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         }
 
         if (cfg.showStorageCard) {
-            D2D1_RECT_F cSto = D2D1::RectF(bx, botTop, bx + stoW, botBottom);
+            D2D1_RECT_F cSto = D2D1::RectF(stoX, botTop, stoX + stoW, botBottom);
             DrawCard(cSto, cfg);
 
             std::vector<const DriveMetric*> visDrives;
@@ -4303,12 +4444,18 @@ private:
     enum class Tab { Display = 0, Sensors = 1, Hardware = 2, Design = 3, Limits = 4 };
     enum class HitKind {
         Tab,
+        QuickProfile,
         StylePreset,
         ThemePreset,
         LayoutMode,
         BarStyle,
         ScaleMode,
         ResPreset,
+        ColorPick,
+        SwapTop,
+        SwapMid,
+        MoveRow,
+        MoveBot,
         ToggleBool,
         ToggleDrive,
         StepInt,
@@ -4430,11 +4577,13 @@ private:
 
   const settingsUiCppPart1 = `#include "settings_ui.h"
 #include <windowsx.h>
+#include <commdlg.h>
 #include <dwmapi.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cwchar>
+#include <sstream>
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -4584,6 +4733,150 @@ namespace {
         ApplyTheme(cfg, s.themeIdx);
     }
 
+    void ApplyQuickProfile(MonitorConfig& cfg, int idx) {
+        if (idx == 1) { // Gaming
+            cfg.quickProfile = "gaming";
+            cfg.designStyle = "apex";
+            ApplyTheme(cfg, 6);
+            cfg.refreshMs = 500;
+            cfg.layoutMode = "enhanced";
+            cfg.showClockCard = false;
+            cfg.showFpsCard = true;
+            cfg.showCpuCard = true;
+            cfg.showGpuCard = true;
+            cfg.showRamCard = true;
+            cfg.showNetworkCard = false;
+            cfg.showStorageCard = false;
+            cfg.showFpsGraph = true;
+            cfg.showVramBar = true;
+            cfg.showPeakValues = true;
+            cfg.showMemClock = true;
+            cfg.showVoltages = true;
+            cfg.showTempSparkline = true;
+            cfg.tempAlertsEnabled = true;
+            cfg.tempAlertHighlight = true;
+            cfg.tempAlertToast = true;
+        } else if (idx == 2) { // Idle
+            cfg.quickProfile = "idle";
+            cfg.designStyle = "minimal";
+            ApplyTheme(cfg, 1);
+            cfg.refreshMs = 1500;
+            cfg.showClockCard = true;
+            cfg.showFpsCard = true;
+            cfg.showCpuCard = true;
+            cfg.showGpuCard = true;
+            cfg.showRamCard = true;
+            cfg.showNetworkCard = true;
+            cfg.showStorageCard = true;
+            cfg.showFpsGraph = true;
+            cfg.showTempSparkline = true;
+            cfg.tempAlertsEnabled = true;
+            cfg.tempAlertHighlight = true;
+            cfg.tempAlertToast = false;
+        } else if (idx == 3) { // Silent
+            cfg.quickProfile = "silent";
+            cfg.designStyle = "minimal";
+            ApplyTheme(cfg, 7);
+            cfg.refreshMs = 2000;
+            cfg.showClockCard = true;
+            cfg.showFpsCard = false;
+            cfg.showCpuCard = true;
+            cfg.showGpuCard = true;
+            cfg.showRamCard = true;
+            cfg.showNetworkCard = false;
+            cfg.showStorageCard = true;
+            cfg.showTempSparkline = false;
+            cfg.showVoltages = false;
+            cfg.tempAlertsEnabled = true;
+            cfg.tempAlertHighlight = true;
+            cfg.tempAlertToast = false;
+        } else { // Standard
+            cfg.quickProfile = "standard";
+            cfg.designStyle = "apex";
+            ApplyTheme(cfg, 0);
+            cfg.refreshMs = 1000;
+            cfg.layoutMode = "enhanced";
+            cfg.showClockCard = true;
+            cfg.showFpsCard = true;
+            cfg.showCpuCard = true;
+            cfg.showGpuCard = true;
+            cfg.showRamCard = true;
+            cfg.showNetworkCard = true;
+            cfg.showStorageCard = true;
+            cfg.showFpsGraph = true;
+            cfg.showVramBar = true;
+            cfg.showPeakValues = true;
+            cfg.showMemClock = true;
+            cfg.showVoltages = true;
+            cfg.showTempSparkline = true;
+            cfg.tempAlertsEnabled = true;
+            cfg.tempAlertHighlight = true;
+            cfg.tempAlertToast = true;
+        }
+    }
+
+    ColorRGB* GetColorSlot(MonitorConfig& cfg, int idx) {
+        switch (idx) {
+            case 0: return &cfg.background;
+            case 1: return &cfg.cardBorder;
+            case 2: return &cfg.gaugeAccent;
+            case 3: return &cfg.fpsColor;
+            case 4: return &cfg.barGood;
+            case 5: return &cfg.barWarn;
+            case 6: return &cfg.barCrit;
+            case 7: return &cfg.netUp;
+            default: return nullptr;
+        }
+    }
+
+    bool PickColorNative(HWND owner, ColorRGB& col) {
+        static COLORREF customColors[16] = {};
+        auto toByte = [](float v) -> int {
+            int iv = static_cast<int>(v * 255.0f + 0.5f);
+            return std::max(0, std::min(255, iv));
+        };
+        CHOOSECOLORW cc{};
+        cc.lStructSize = sizeof(cc);
+        cc.hwndOwner = owner;
+        cc.lpCustColors = customColors;
+        cc.rgbResult = RGB(toByte(col.r), toByte(col.g), toByte(col.b));
+        cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+        if (ChooseColorW(&cc)) {
+            col.r = static_cast<float>(GetRValue(cc.rgbResult)) / 255.0f;
+            col.g = static_cast<float>(GetGValue(cc.rgbResult)) / 255.0f;
+            col.b = static_cast<float>(GetBValue(cc.rgbResult)) / 255.0f;
+            return true;
+        }
+        return false;
+    }
+
+    std::vector<std::string> ParseOrderList(const std::string& raw, const char* d0, const char* d1, const char* d2) {
+        std::vector<std::string> out;
+        std::stringstream ss(raw);
+        std::string tok;
+        while (std::getline(ss, tok, ',')) {
+            tok = TrimStr(tok);
+            if ((tok == d0 || tok == d1 || tok == d2) &&
+                std::find(out.begin(), out.end(), tok) == out.end()) {
+                out.push_back(tok);
+            }
+        }
+        const char* defs[3] = { d0, d1, d2 };
+        for (int i = 0; i < 3; ++i) {
+            if (std::find(out.begin(), out.end(), defs[i]) == out.end()) out.push_back(defs[i]);
+        }
+        return out;
+    }
+
+    std::string JoinOrderList(const std::vector<std::string>& items) {
+        std::string out;
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (i > 0) out += ",";
+            out += items[i];
+        }
+        return out;
+    }
+
     bool PtInRectF(const D2D1_RECT_F& r, float x, float y) {
         return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
     }
@@ -4630,9 +4923,17 @@ bool SettingsWindow::Open(HWND owner,
                           bool isAdmin,
                           SettingsCallbacks callbacks) {
     if (hwnd_) {
-        SetForegroundWindow(hwnd_);
-        return true;
+        if (IsWindow(hwnd_)) {
+            ShowWindow(hwnd_, SW_SHOW);
+            SetForegroundWindow(hwnd_);
+            return true;
+        }
+        hwnd_ = nullptr;
+        DiscardResources();
     }
+
+    // Immer altes Direct2D-RenderTarget freigeben, damit es garantiert an das neue HWND gebunden wird!
+    DiscardResources();
 
     owner_ = owner;
     originalCfg_ = initialCfg;
@@ -4644,15 +4945,23 @@ bool SettingsWindow::Open(HWND owner,
     callbacks_ = std::move(callbacks);
     activeTab_ = Tab::Design;
     scrollY_ = 0.0f;
+    mouseX_ = -1000.0f;
+    mouseY_ = -1000.0f;
+    trackingMouse_ = false;
+    draggingThumb_ = false;
+    hits_.clear();
 
     static bool registered = false;
+    static HBRUSH s_bgBrush = nullptr;
     if (!registered) {
+        if (!s_bgBrush) s_bgBrush = CreateSolidBrush(RGB(8, 11, 18));
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = WndProcThunk;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hbrBackground = nullptr;
+        wc.hbrBackground = s_bgBrush;
         wc.lpszClassName = L"PCMonitorDarkSettingsWnd";
         RegisterClassExW(&wc);
         registered = true;
@@ -4674,7 +4983,7 @@ bool SettingsWindow::Open(HWND owner,
     posX = std::max(static_cast<int>(mi.rcWork.left) + 12, std::min(posX, static_cast<int>(mi.rcWork.left) + workW - winW - 12));
     posY = std::max(static_cast<int>(mi.rcWork.top) + 12, std::min(posY, static_cast<int>(mi.rcWork.top) + workH - winH - 12));
 
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE;
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN;
     DWORD exStyle = WS_EX_TOOLWINDOW | (initialCfg.alwaysOnTop ? WS_EX_TOPMOST : 0);
 
     hwnd_ = CreateWindowExW(
@@ -4690,17 +4999,29 @@ bool SettingsWindow::Open(HWND owner,
     BOOL useDark = TRUE;
     DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &useDark, sizeof(useDark));
 
+    RECT rcCli{};
+    GetClientRect(hwnd_, &rcCli);
+    viewWidth_ = static_cast<float>(std::max<LONG>(1, rcCli.right - rcCli.left));
+    viewHeight_ = static_cast<float>(std::max<LONG>(1, rcCli.bottom - rcCli.top));
+
     ShowWindow(hwnd_, SW_SHOW);
+    Render();
+    InvalidateRect(hwnd_, nullptr, FALSE);
     UpdateWindow(hwnd_);
+    SetForegroundWindow(hwnd_);
     return true;
 }
 
 void SettingsWindow::Close() {
     CommitInlineEdit(false);
+    DiscardResources();
+    trackingMouse_ = false;
+    draggingThumb_ = false;
+    hits_.clear();
     if (hwnd_) {
         HWND h = hwnd_;
         hwnd_ = nullptr;
-        DestroyWindow(h);
+        if (IsWindow(h)) DestroyWindow(h);
     }
 }
 
@@ -4723,16 +5044,25 @@ LRESULT CALLBACK SettingsWindow::WndProcThunk(HWND hwnd, UINT msg, WPARAM wParam
 LRESULT SettingsWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_ERASEBKGND:
-            return 1;
-        case WM_SIZE:
-            viewWidth_ = static_cast<float>(LOWORD(lParam));
-            viewHeight_ = static_cast<float>(HIWORD(lParam));
-            if (rt_) {
-                rt_->Resize(D2D1::SizeU(LOWORD(lParam), HIWORD(lParam)));
+            if (rt_) return 1;
+            break;
+        case WM_SIZE: {
+            UINT nw = LOWORD(lParam);
+            UINT nh = HIWORD(lParam);
+            if (nw > 0 && nh > 0) {
+                viewWidth_ = static_cast<float>(nw);
+                viewHeight_ = static_cast<float>(nh);
+                if (rt_) {
+                    HRESULT hr = rt_->Resize(D2D1::SizeU(nw, nh));
+                    if (hr == D2DERR_RECREATE_TARGET || FAILED(hr)) {
+                        DiscardResources();
+                    }
+                }
+                ClampScroll();
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
-            ClampScroll();
-            InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             BeginPaint(hwnd, &ps);
@@ -4829,11 +5159,18 @@ LRESULT SettingsWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 return 0;
             }
             break;
+        case WM_CAPTURECHANGED:
+            draggingThumb_ = false;
+            return 0;
         case WM_CLOSE:
             CancelAndClose();
             return 0;
         case WM_DESTROY:
             CommitInlineEdit(false);
+            DiscardResources();
+            trackingMouse_ = false;
+            draggingThumb_ = false;
+            hits_.clear();
             hwnd_ = nullptr;
             if (!saved_ && callbacks_.onApply) {
                 callbacks_.onApply(originalCfg_, true);
@@ -5178,8 +5515,11 @@ void SettingsWindow::Render() {
     RenderFooter(viewWidth_, viewHeight_);
 
     HRESULT hr = rt_->EndDraw();
-    if (hr == D2DERR_RECREATE_TARGET) {
+    if (hr == D2DERR_RECREATE_TARGET || FAILED(hr)) {
         DiscardResources();
+        if (hwnd_ && IsWindow(hwnd_)) {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
     }
 }
 
@@ -5286,6 +5626,33 @@ void SettingsWindow::RenderFooter(float w, float h) {
 }
 
 float SettingsWindow::RenderDesignTab(float x, float y, float w) {
+    DrawSectionTitle(L"Schnellprofile", x, y, w);
+    y += 28.0f;
+    float gap = 8.0f;
+    float cardW = (w - gap) * 0.5f;
+    struct QpDef { const char* id; const wchar_t* name; const wchar_t* sub; };
+    const QpDef kQps[4] = {
+        { "standard", L"Standard", L"Alle Karten · 1000 ms" },
+        { "gaming",   L"Gaming",   L"FPS/CPU/GPU · 500 ms" },
+        { "idle",     L"Idle",     L"Minimal · 1500 ms" },
+        { "silent",   L"Silent",   L"Ruhe · 2000 ms" },
+    };
+    for (int i = 0; i < 4; ++i) {
+        int col = i % 2;
+        int row = i / 2;
+        float cx = x + col * (cardW + gap);
+        float cy = y + row * 48.0f;
+        D2D1_RECT_F r = D2D1::RectF(cx, cy, cx + cardW, cy + 40.0f);
+        bool active = (workingCfg_.quickProfile == kQps[i].id);
+        bool hov = IsHovered(r, true);
+        DrawCard(r, active ? PalActiveBg() : (hov ? PalSurfaceHov() : PalSurface()),
+                 active ? PalCyan() : (hov ? PalBorderHov() : PalBorder()), 9.0f, active ? 1.3f : 1.0f);
+        DrawTextLine(kQps[i].name, D2D1::RectF(cx + 10.0f, cy + 4.0f, cx + cardW - 8.0f, cy + 21.0f), fmtBodyBold_, active ? PalText() : PalMuted());
+        DrawTextLine(kQps[i].sub,  D2D1::RectF(cx + 10.0f, cy + 21.0f, cx + cardW - 8.0f, cy + 37.0f), fmtSmall_, active ? PalCyan() : PalDim());
+        AddHit(r, HitKind::QuickProfile, i, true);
+    }
+    y += 108.0f;
+
     DrawSectionTitle(L"Design-Stil", x, y, w);
     y += 28.0f;
 
@@ -5330,8 +5697,6 @@ float SettingsWindow::RenderDesignTab(float x, float y, float w) {
     DrawSectionTitle(L"Farbthema", x, y, w);
     y += 28.0f;
     int activeTheme = DetectThemeIndex(workingCfg_);
-    float gap = 8.0f;
-    float cardW = (w - gap) * 0.5f;
     for (int i = 0; i < kThemeCount; ++i) {
         int col = i % 2;
         int row = i / 2;
@@ -5368,22 +5733,27 @@ float SettingsWindow::RenderDesignTab(float x, float y, float w) {
     DrawSegmented3(L"Glossy", L"Flach", L"Segmente", barIdx, HitKind::BarStyle, x, y, w);
     y += 52.0f;
 
-    DrawSectionTitle(L"Einzelfarben (Vorschau)", x, y, w);
+    DrawSectionTitle(L"Einzelfarben (Klick = Farbwähler)", x, y, w);
     y += 28.0f;
     struct ColorPreview { const wchar_t* label; ColorRGB col; };
-    ColorPreview previews[4] = {
+    ColorPreview previews[8] = {
         { L"Hintergrund", workingCfg_.background },
         { L"Rahmen",      workingCfg_.cardBorder },
         { L"Akzent",      workingCfg_.gaugeAccent },
-        { L"FPS / Signal",workingCfg_.fpsColor },
+        { L"FPS-Zahl",    workingCfg_.fpsColor },
+        { L"Wert Gut",    workingCfg_.barGood },
+        { L"Warnung",     workingCfg_.barWarn },
+        { L"Kritisch",    workingCfg_.barCrit },
+        { L"Upload",      workingCfg_.netUp },
     };
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 8; ++i) {
         int col = i % 2;
         int row = i / 2;
         float cx = x + col * (cardW + gap);
         float cy = y + row * 50.0f;
         D2D1_RECT_F r = D2D1::RectF(cx, cy, cx + cardW, cy + 42.0f);
-        DrawCard(r, PalSurface(), PalBorder(), 9.0f);
+        bool hov = IsHovered(r, true);
+        DrawCard(r, hov ? PalSurfaceHov() : PalSurface(), hov ? PalBorderHov() : PalBorder(), 9.0f);
         D2D1_RECT_F swR = D2D1::RectF(cx + 10.0f, cy + 10.0f, cx + 32.0f, cy + 32.0f);
         brush_->SetColor(ToD2D(previews[i].col));
         rt_->FillRoundedRectangle(D2D1::RoundedRect(swR, 5.0f, 5.0f), brush_);
@@ -5393,8 +5763,69 @@ float SettingsWindow::RenderDesignTab(float x, float y, float w) {
         DrawTextLine(previews[i].label, D2D1::RectF(cx + 40.0f, cy + 4.0f, cx + cardW - 6.0f, cy + 22.0f), fmtBodyBold_, PalText());
         std::wstring hx = ToHexW(previews[i].col);
         DrawTextLine(hx.c_str(), D2D1::RectF(cx + 40.0f, cy + 21.0f, cx + cardW - 6.0f, cy + 38.0f), fmtMono_, PalDim());
+        AddHit(r, HitKind::ColorPick, i, true);
     }
-    y += 108.0f;
+    y += 208.0f;
+
+    DrawSectionTitle(L"Karten-Reihenfolge", x, y, w);
+    y += 28.0f;
+    {
+        D2D1_RECT_F rTop = D2D1::RectF(x, y, x + cardW, y + 34.0f);
+        bool hovTop = IsHovered(rTop, true);
+        DrawCard(rTop, workingCfg_.swapTopRow ? PalActiveBg() : (hovTop ? PalSurfaceHov() : PalSurface()),
+                 workingCfg_.swapTopRow ? PalCyan() : (hovTop ? PalBorderHov() : PalBorder()), 8.0f);
+        DrawTextLine(L"⇄  Uhr ↔ FPS", rTop, fmtBodyBold_, workingCfg_.swapTopRow ? PalText() : PalMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        AddHit(rTop, HitKind::SwapTop, 0, true);
+
+        D2D1_RECT_F rMid = D2D1::RectF(x + cardW + gap, y, x + w, y + 34.0f);
+        bool hovMid = IsHovered(rMid, true);
+        DrawCard(rMid, workingCfg_.swapMidRow ? PalActiveBg() : (hovMid ? PalSurfaceHov() : PalSurface()),
+                 workingCfg_.swapMidRow ? PalCyan() : (hovMid ? PalBorderHov() : PalBorder()), 8.0f);
+        DrawTextLine(L"⇄  CPU ↔ GPU", rMid, fmtBodyBold_, workingCfg_.swapMidRow ? PalText() : PalMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        AddHit(rMid, HitKind::SwapMid, 0, true);
+        y += 42.0f;
+
+        auto rOrder = ParseOrderList(workingCfg_.rowOrder, "top", "mid", "bot");
+        for (int i = 0; i < 3; ++i) {
+            const wchar_t* rLbl = (rOrder[i] == "top") ? L"Uhr / FPS" : (rOrder[i] == "mid" ? L"CPU / GPU" : L"RAM / Net / Speicher");
+            D2D1_RECT_F rowR = D2D1::RectF(x, y, x + w, y + 30.0f);
+            DrawCard(rowR, PalSurface(), PalBorder(), 7.0f);
+            DrawTextLine(rLbl, D2D1::RectF(x + 10.0f, y, x + w - 74.0f, y + 30.0f), fmtBody_, PalText());
+
+            D2D1_RECT_F bUp = D2D1::RectF(x + w - 62.0f, y + 4.0f, x + w - 36.0f, y + 26.0f);
+            D2D1_RECT_F bDn = D2D1::RectF(x + w - 32.0f, y + 4.0f, x + w - 6.0f,  y + 26.0f);
+            DrawCard(bUp, IsHovered(bUp, true) ? PalSurfaceHov() : PalBg(), PalBorder(), 5.0f);
+            DrawTextLine(L"↑", bUp, fmtBodyBold_, i > 0 ? PalText() : PalDim(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            if (i > 0) { AddHit(bUp, HitKind::MoveRow, i, true); hits_.back().delta = -1; }
+
+            DrawCard(bDn, IsHovered(bDn, true) ? PalSurfaceHov() : PalBg(), PalBorder(), 5.0f);
+            DrawTextLine(L"↓", bDn, fmtBodyBold_, i < 2 ? PalText() : PalDim(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            if (i < 2) { AddHit(bDn, HitKind::MoveRow, i, true); hits_.back().delta = 1; }
+            y += 35.0f;
+        }
+
+        y += 4.0f;
+        auto bOrder = ParseOrderList(workingCfg_.botCardOrder, "ram", "net", "storage");
+        float bw = (w - gap * 2.0f) / 3.0f;
+        for (int i = 0; i < 3; ++i) {
+            float bx = x + i * (bw + gap);
+            const wchar_t* bLbl = (bOrder[i] == "ram") ? L"RAM" : (bOrder[i] == "net" ? L"Netzwerk" : L"Speicher");
+            D2D1_RECT_F bCard = D2D1::RectF(bx, y, bx + bw, y + 46.0f);
+            DrawCard(bCard, PalSurface(), PalBorder(), 7.0f);
+            DrawTextLine(bLbl, D2D1::RectF(bx + 4.0f, y + 4.0f, bx + bw - 4.0f, y + 22.0f), fmtSmall_, PalText(), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+            D2D1_RECT_F bl = D2D1::RectF(bx + 8.0f, y + 24.0f, bx + bw * 0.5f - 3.0f, y + 41.0f);
+            D2D1_RECT_F br = D2D1::RectF(bx + bw * 0.5f + 3.0f, y + 24.0f, bx + bw - 8.0f, y + 41.0f);
+            DrawCard(bl, IsHovered(bl, true) ? PalSurfaceHov() : PalBg(), PalBorder(), 4.0f);
+            DrawTextLine(L"←", bl, fmtSmall_, i > 0 ? PalText() : PalDim(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            if (i > 0) { AddHit(bl, HitKind::MoveBot, i, true); hits_.back().delta = -1; }
+
+            DrawCard(br, IsHovered(br, true) ? PalSurfaceHov() : PalBg(), PalBorder(), 4.0f);
+            DrawTextLine(L"→", br, fmtSmall_, i < 2 ? PalText() : PalDim(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            if (i < 2) { AddHit(br, HitKind::MoveBot, i, true); hits_.back().delta = 1; }
+        }
+        y += 58.0f;
+    }
     return y;
 }
 
@@ -5491,6 +5922,8 @@ float SettingsWindow::RenderSensorsTab(float x, float y, float w) {
     sw(L"GPU Lüfter", &workingCfg_.showGpuFan);
     sw(L"GPU Lüfter %", &workingCfg_.showGpuFanPct);
     sw(L"Temp-Verlauf (Sparkline)", &workingCfg_.showTempSparkline);
+    sw(L"VRAM-Takt (MHz)", &workingCfg_.showMemClock);
+    sw(L"Spannungen (V)", &workingCfg_.showVoltages);
     sw(L"Max / Hotspot", &workingCfg_.showPeakValues);
     sw(L"RAM Typ (DDR)", &workingCfg_.showRamSpec);
     sw(L"RAM Belegt / Frei", &workingCfg_.showRamUsedFree);
@@ -5561,6 +5994,17 @@ float SettingsWindow::RenderLimitsTab(float x, float y, float w) {
     DrawFloatStepperRow(L"Last Kritisch", &workingCfg_.loadCritPct, 20.0f, 100.0f, 1.0f, L"%.0f %%", x, y, w); y += 38.0f;
     DrawFloatStepperRow(L"Lüfter Warnung", &workingCfg_.fanWarnRpm, 300.0f, 8000.0f, 100.0f, L"%.0f RPM", x, y, w); y += 38.0f;
     DrawFloatStepperRow(L"Lüfter Kritisch", &workingCfg_.fanCritRpm, 500.0f, 10000.0f, 100.0f, L"%.0f RPM", x, y, w); y += 48.0f;
+
+    DrawSectionTitle(L"Temperatur-Warnungen", x, y, w);
+    y += 26.0f;
+    auto swLim = [&](const wchar_t* lbl, bool* ptr) {
+        DrawSwitchRow(lbl, ptr, x, y, w, IsHovered(D2D1::RectF(x, y, x + w, y + 34.0f), true));
+        y += 35.0f;
+    };
+    swLim(L"Warnungen aktiv", &workingCfg_.tempAlertsEnabled);
+    swLim(L"Rahmen hervorheben", &workingCfg_.tempAlertHighlight);
+    swLim(L"Tray-Meldung (Kritisch)", &workingCfg_.tempAlertToast);
+    y += 12.0f;
 
     DrawSectionTitle(L"Geometrie & Typografie", x, y, w);
     y += 26.0f;
@@ -5658,6 +6102,45 @@ void SettingsWindow::HandleClick(float x, float y) {
             workingCfg_.layoutMode = (item.id == 0) ? "classic" : "enhanced";
             NotifyLiveApply();
             break;
+        case HitKind::QuickProfile:
+            ApplyQuickProfile(workingCfg_, item.id);
+            NotifyLiveApply();
+            break;
+        case HitKind::ColorPick: {
+            ColorRGB* colPtr = GetColorSlot(workingCfg_, item.id);
+            if (colPtr && PickColorNative(hwnd_, *colPtr)) {
+                NotifyLiveApply();
+            }
+            break;
+        }
+        case HitKind::SwapTop:
+            workingCfg_.swapTopRow = !workingCfg_.swapTopRow;
+            NotifyLiveApply();
+            break;
+        case HitKind::SwapMid:
+            workingCfg_.swapMidRow = !workingCfg_.swapMidRow;
+            NotifyLiveApply();
+            break;
+        case HitKind::MoveRow: {
+            auto rOrder = ParseOrderList(workingCfg_.rowOrder, "top", "mid", "bot");
+            int target = item.id + item.delta;
+            if (item.id >= 0 && item.id < 3 && target >= 0 && target < 3) {
+                std::swap(rOrder[static_cast<size_t>(item.id)], rOrder[static_cast<size_t>(target)]);
+                workingCfg_.rowOrder = JoinOrderList(rOrder);
+                NotifyLiveApply();
+            }
+            break;
+        }
+        case HitKind::MoveBot: {
+            auto bOrder = ParseOrderList(workingCfg_.botCardOrder, "ram", "net", "storage");
+            int target = item.id + item.delta;
+            if (item.id >= 0 && item.id < 3 && target >= 0 && target < 3) {
+                std::swap(bOrder[static_cast<size_t>(item.id)], bOrder[static_cast<size_t>(target)]);
+                workingCfg_.botCardOrder = JoinOrderList(bOrder);
+                NotifyLiveApply();
+            }
+            break;
+        }
         case HitKind::BarStyle:
             workingCfg_.barStyle = (item.id == 1) ? "flat" : (item.id == 2 ? "segmented" : "glossy");
             NotifyLiveApply();
@@ -5799,6 +6282,10 @@ namespace {
     constexpr UINT IDM_AUTOSTART = 1015;
     constexpr UINT IDM_ADMIN = 1016;
     constexpr UINT IDM_EXIT = 1019;
+    constexpr UINT IDM_PROF_STD = 1030;
+    constexpr UINT IDM_PROF_GAME = 1031;
+    constexpr UINT IDM_PROF_IDLE = 1032;
+    constexpr UINT IDM_PROF_SILENT = 1033;
 
     MonitorConfig g_cfg;
     TelemetrySnapshot g_snapshot;
@@ -5812,6 +6299,7 @@ namespace {
     bool g_hasPendingFrame = false;
     bool g_miniActive = false;
     bool g_trayAdded = false;
+    ULONGLONG g_lastAlertMs = 0;
     RECT g_savedFullRect = { 60, 60, 1980, 1140 };
     NOTIFYICONDATAW g_nid{};
     std::wstring g_iniPath;
@@ -6090,11 +6578,99 @@ namespace {
         g_settingsWin.Open(owner, g_cfg, g_snapshot, g_isFullscreen, IsRunningAsAdmin(), std::move(cb));
     }
 
+    void ApplyQuickProfileMain(const char* id) {
+        auto setRgb = [](uint32_t hex) -> ColorRGB {
+            return { ((hex >> 16) & 0xFF) / 255.0f, ((hex >> 8) & 0xFF) / 255.0f, (hex & 0xFF) / 255.0f };
+        };
+        auto applyPalette = [&](uint32_t bg, uint32_t cb, uint32_t brd, uint32_t tp, uint32_t tm,
+                                uint32_t gt, uint32_t ga, uint32_t fc, uint32_t good, uint32_t warn,
+                                uint32_t crit, uint32_t nd, uint32_t nu) {
+            g_cfg.background = setRgb(bg); g_cfg.cardBg = setRgb(cb); g_cfg.cardBorder = setRgb(brd);
+            g_cfg.textPrimary = setRgb(tp); g_cfg.textMuted = setRgb(tm); g_cfg.gaugeTrack = setRgb(gt);
+            g_cfg.gaugeAccent = setRgb(ga); g_cfg.fpsColor = setRgb(fc); g_cfg.barGood = setRgb(good);
+            g_cfg.barWarn = setRgb(warn); g_cfg.barCrit = setRgb(crit); g_cfg.netDown = setRgb(nd);
+            g_cfg.netUp = setRgb(nu);
+        };
+        std::string s = id ? id : "standard";
+        g_cfg.quickProfile = s;
+        if (s == "gaming") {
+            g_cfg.designStyle = "apex";
+            applyPalette(0x060506, 0x0D0B0C, 0x3D2A2A, 0xF7F3F3, 0xB39EA0, 0x352627, 0xFF5A1F, 0xFFBF24, 0x22C55E, 0xF59E0B, 0xEF233C, 0x2DD4BF, 0xFF5A1F);
+            g_cfg.refreshMs = 500; g_cfg.layoutMode = "enhanced";
+            g_cfg.showClockCard = false; g_cfg.showFpsCard = true; g_cfg.showCpuCard = true; g_cfg.showGpuCard = true;
+            g_cfg.showRamCard = true; g_cfg.showNetworkCard = false; g_cfg.showStorageCard = false;
+            g_cfg.showFpsGraph = true; g_cfg.showVramBar = true; g_cfg.showPeakValues = true;
+            g_cfg.showMemClock = true; g_cfg.showVoltages = true; g_cfg.showTempSparkline = true;
+            g_cfg.tempAlertsEnabled = true; g_cfg.tempAlertHighlight = true; g_cfg.tempAlertToast = true;
+        } else if (s == "idle") {
+            g_cfg.designStyle = "minimal";
+            applyPalette(0x090A0D, 0x12141A, 0x232732, 0xF4F4F5, 0x8A919E, 0x1D212B, 0x38BDF8, 0xD9F99D, 0x4ADE80, 0xFACC15, 0xF87171, 0x7DD3FC, 0xE2E8F0);
+            g_cfg.refreshMs = 1500;
+            g_cfg.showClockCard = true; g_cfg.showFpsCard = true; g_cfg.showCpuCard = true; g_cfg.showGpuCard = true;
+            g_cfg.showRamCard = true; g_cfg.showNetworkCard = true; g_cfg.showStorageCard = true;
+            g_cfg.showFpsGraph = true; g_cfg.showTempSparkline = true;
+            g_cfg.tempAlertsEnabled = true; g_cfg.tempAlertHighlight = true; g_cfg.tempAlertToast = false;
+        } else if (s == "silent") {
+            g_cfg.designStyle = "minimal";
+            applyPalette(0x04070D, 0x09101A, 0x243447, 0xE8F1FA, 0x8BA3BC, 0x1C2A3A, 0x0EA5E9, 0x7DD3FC, 0x10B981, 0xFACC15, 0xF43F5E, 0x34D399, 0x38BDF8);
+            g_cfg.refreshMs = 2000;
+            g_cfg.showClockCard = true; g_cfg.showFpsCard = false; g_cfg.showCpuCard = true; g_cfg.showGpuCard = true;
+            g_cfg.showRamCard = true; g_cfg.showNetworkCard = false; g_cfg.showStorageCard = true;
+            g_cfg.showTempSparkline = false; g_cfg.showVoltages = false;
+            g_cfg.tempAlertsEnabled = true; g_cfg.tempAlertHighlight = true; g_cfg.tempAlertToast = false;
+        } else {
+            g_cfg.designStyle = "apex";
+            applyPalette(0x05080F, 0x0C111B, 0x1F2A3C, 0xF1F5F9, 0x8896AB, 0x192232, 0x22D3EE, 0x38BDF8, 0x34D399, 0xFBBF24, 0xFB7185, 0x22D3EE, 0xFB923C);
+            g_cfg.refreshMs = 1000; g_cfg.layoutMode = "enhanced";
+            g_cfg.showClockCard = true; g_cfg.showFpsCard = true; g_cfg.showCpuCard = true; g_cfg.showGpuCard = true;
+            g_cfg.showRamCard = true; g_cfg.showNetworkCard = true; g_cfg.showStorageCard = true;
+            g_cfg.showFpsGraph = true; g_cfg.showVramBar = true; g_cfg.showPeakValues = true;
+            g_cfg.showMemClock = true; g_cfg.showVoltages = true; g_cfg.showTempSparkline = true;
+            g_cfg.tempAlertsEnabled = true; g_cfg.tempAlertHighlight = true; g_cfg.tempAlertToast = true;
+        }
+        SaveConfigIni(g_iniPath, g_cfg);
+        g_workerCv.notify_all();
+        g_renderer.InvalidateCache();
+        if (g_mainHwnd) InvalidateRect(g_mainHwnd, nullptr, FALSE);
+    }
+
+    void MaybeShowTempAlert(const TelemetrySnapshot& snap) {
+        if (!g_trayAdded || !g_cfg.tempAlertsEnabled || !g_cfg.tempAlertToast) return;
+        bool cpuCrit = (snap.cpuTempC >= g_cfg.tempCritC);
+        bool gpuCrit = (snap.gpuTempC >= g_cfg.tempCritC || snap.gpuHotspotC >= g_cfg.tempCritC + 12.0f);
+        if (!cpuCrit && !gpuCrit) return;
+        ULONGLONG now = GetTickCount64();
+        if (g_lastAlertMs != 0 && (now - g_lastAlertMs) < 60000ULL) return;
+        g_lastAlertMs = now;
+
+        wchar_t msg[256] = {};
+        if (cpuCrit && gpuCrit) {
+            swprintf_s(msg, L"CPU: %.0f°C · GPU: %.0f°C (Hotspot %.0f°C)", snap.cpuTempC, snap.gpuTempC, snap.gpuHotspotC);
+        } else if (cpuCrit) {
+            swprintf_s(msg, L"CPU hat %.0f°C erreicht (Grenzwert %.0f°C)", snap.cpuTempC, g_cfg.tempCritC);
+        } else {
+            swprintf_s(msg, L"GPU hat %.0f°C erreicht (Hotspot %.0f°C)", snap.gpuTempC, snap.gpuHotspotC);
+        }
+        NOTIFYICONDATAW nid = g_nid;
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = NIIF_WARNING;
+        wcscpy_s(nid.szInfoTitle, L"PC Monitor Studio — Temperatur-Warnung");
+        wcscpy_s(nid.szInfo, msg);
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+
     void ShowContextMenu(HWND hwnd, POINT pt) {
         HMENU menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, IDM_SETTINGS, L"Einstellungen... (Zahnrad / S)");
         AppendMenuW(menu, MF_STRING | (g_miniActive ? MF_CHECKED : 0), IDM_MINI, L"Mini-Overlay-Modus (F10)");
         AppendMenuW(menu, MF_STRING | (IsWindowVisible(hwnd) ? 0 : MF_CHECKED), IDM_TOGGLE_VIS, IsWindowVisible(hwnd) ? L"In Tray verstecken" : L"Fenster anzeigen");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        HMENU profMenu = CreatePopupMenu();
+        AppendMenuW(profMenu, MF_STRING | (g_cfg.quickProfile == "standard" ? MF_CHECKED : 0), IDM_PROF_STD, L"Standard");
+        AppendMenuW(profMenu, MF_STRING | (g_cfg.quickProfile == "gaming" ? MF_CHECKED : 0), IDM_PROF_GAME, L"Gaming");
+        AppendMenuW(profMenu, MF_STRING | (g_cfg.quickProfile == "idle" ? MF_CHECKED : 0), IDM_PROF_IDLE, L"Idle");
+        AppendMenuW(profMenu, MF_STRING | (g_cfg.quickProfile == "silent" ? MF_CHECKED : 0), IDM_PROF_SILENT, L"Silent");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(profMenu), L"Schnellprofil");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, IDM_RES_1080, L"1920 x 1080 (Full HD)");
         AppendMenuW(menu, MF_STRING, IDM_RES_1440, L"2560 x 1440 (QHD)");
@@ -6189,6 +6765,7 @@ namespace {
                     std::lock_guard<std::mutex> lk(g_snapMutex);
                     g_snapshot = g_sharedSnapshot;
                 }
+                MaybeShowTempAlert(g_snapshot);
                 g_renderer.InvalidateCache();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -6366,6 +6943,10 @@ namespace {
                         g_renderer.InvalidateCache();
                         InvalidateRect(hwnd, nullptr, FALSE);
                         break;
+                    case IDM_PROF_STD:    ApplyQuickProfileMain("standard"); break;
+                    case IDM_PROF_GAME:   ApplyQuickProfileMain("gaming"); break;
+                    case IDM_PROF_IDLE:   ApplyQuickProfileMain("idle"); break;
+                    case IDM_PROF_SILENT: ApplyQuickProfileMain("silent"); break;
                     case IDM_EXIT: DestroyWindow(hwnd); break;
                 }
                 return 0;

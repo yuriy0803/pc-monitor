@@ -5,9 +5,9 @@ import { CodeExplorer } from './components/CodeExplorer';
 import { ControlSidebar, type SidebarTabId } from './components/ControlSidebar';
 import { GuideView } from './components/GuideView';
 import { SensorPanel } from './components/SensorPanel';
-import { DEFAULT_CONFIG, PROFILE_BASELINES, SCREENSHOT_TELEMETRY } from './data/defaults';
+import { DEFAULT_CONFIG, PROFILE_BASELINES, QUICK_PROFILES, SCREENSHOT_TELEMETRY, applyQuickProfile } from './data/defaults';
 import { generateCppProject } from './generators/cppProject';
-import type { ActiveView, MonitorConfig, SimProfile, TelemetryData } from './types/monitor';
+import type { ActiveView, MonitorConfig, QuickProfileId, SimProfile, TelemetryData } from './types/monitor';
 
 const STORAGE_KEY = 'pc-monitor-studio-config-v2';
 
@@ -21,6 +21,8 @@ function loadSavedConfig(): MonitorConfig {
       ...parsed,
       theme: { ...DEFAULT_CONFIG.theme, ...(parsed.theme ?? {}) },
       drives: Array.isArray(parsed.drives) && parsed.drives.length > 0 ? parsed.drives : DEFAULT_CONFIG.drives,
+      rowOrder: Array.isArray(parsed.rowOrder) && parsed.rowOrder.length === 3 ? parsed.rowOrder : DEFAULT_CONFIG.rowOrder,
+      botCardOrder: Array.isArray(parsed.botCardOrder) && parsed.botCardOrder.length === 3 ? parsed.botCardOrder : DEFAULT_CONFIG.botCardOrder,
     };
   } catch {
     return DEFAULT_CONFIG;
@@ -104,6 +106,7 @@ export default function App() {
           cpuPeakTempC: Math.max(prev.cpuPeakTempC, cpuTempC),
           cpuTempHistory: nextCpuTempHistory,
           cpuClockMhz: 3800 + (cpuLoad / 100) * (config.cpuMaxClockMhz - 3800),
+          cpuVoltageV: clamp(1.08 + (cpuLoad / 100) * 0.24 + (Math.random() - 0.5) * 0.02, 0.95, 1.42),
           cpuFanRpm: 1050 + (cpuLoad / 100) * (config.cpuMaxFanRpm - 1050),
 
           gpuLoad,
@@ -113,6 +116,8 @@ export default function App() {
           gpuPeakTempC: Math.max(prev.gpuPeakTempC, gpuTempC),
           gpuTempHistory: nextGpuTempHistory,
           gpuClockMhz: 680 + (gpuLoad / 100) * (config.gpuMaxClockMhz - 680),
+          gpuMemClockMhz: Math.round(clamp(1200 + (gpuLoad / 100) * 1400 + (Math.random() - 0.5) * 20, 800, 2800)),
+          gpuVoltageV: clamp(0.84 + (gpuLoad / 100) * 0.28 + (Math.random() - 0.5) * 0.015, 0.75, 1.2),
           gpuFanRpm,
           gpuFanPct,
           gpuVramUsedMb: clamp(2200 + (gpuLoad / 100) * (config.gpuVramTotalMb * 0.68), 1100, config.gpuVramTotalMb),
@@ -263,6 +268,24 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                <div className="hidden md:flex items-center gap-0.5 p-0.5 rounded bg-slate-950 border border-slate-800/80">
+                  {QUICK_PROFILES.map((qp) => {
+                    const active = (config.activeQuickProfile ?? 'standard') === qp.id;
+                    return (
+                      <button
+                        key={qp.id}
+                        type="button"
+                        onClick={() => setConfig((prev) => applyQuickProfile(prev, qp.id as QuickProfileId))}
+                        title={qp.description}
+                        className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                          active ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {qp.label}
+                      </button>
+                    );
+                  })}
+                </div>
                 <button
                   onClick={() => setIsFullscreen(true)}
                   className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-slate-100 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded transition-colors whitespace-nowrap"
@@ -288,9 +311,10 @@ export default function App() {
                 telemetry={telemetry}
                 isFullscreen={isFullscreen}
                 onExitFullscreen={() => setIsFullscreen(false)}
+                onConfigChange={setConfig}
                 onOpenSettings={() => {
                   if (isFullscreen) setIsFullscreen(false);
-                  setSidebarTab('sensors');
+                  setSidebarTab('design');
                   setShowSidebar(true);
                 }}
               />

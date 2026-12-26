@@ -4,6 +4,9 @@ export type LayoutMode = 'classic' | 'enhanced';
 export type DesignStyle = 'apex' | 'minimal' | 'industrial' | 'glass' | 'classic';
 export type SimProfile = 'screenshot' | 'idle' | 'gaming' | 'stress' | 'live';
 export type ActiveView = 'preview' | 'code' | 'guide';
+export type RowKey = 'top' | 'mid' | 'bot';
+export type BotCardKey = 'ram' | 'net' | 'storage';
+export type QuickProfileId = 'standard' | 'gaming' | 'idle' | 'silent';
 
 export interface DriveConfig {
   label: string;
@@ -124,6 +127,20 @@ export interface MonitorConfig {
   showDriveIo: boolean;
   showGpuFanPct: boolean;
   showTempSparkline: boolean;
+  showMemClock?: boolean;
+  showVoltages?: boolean;
+
+  // Temperature alerts
+  tempAlertsEnabled?: boolean;
+  tempAlertHighlight?: boolean;
+  tempAlertToast?: boolean;
+
+  // Flexible card & row ordering
+  swapTopRow?: boolean;
+  swapMidRow?: boolean;
+  rowOrder?: RowKey[];
+  botCardOrder?: BotCardKey[];
+  activeQuickProfile?: QuickProfileId;
 
   // Windows native app integration
   rememberPosition: boolean;
@@ -143,6 +160,7 @@ export interface TelemetryData {
   cpuClockMhz: number;
   cpuFanRpm: number;
   cpuPeakTempC: number;
+  cpuVoltageV?: number;
   cpuTempHistory?: number[];
 
   gpuLoad: number;
@@ -150,6 +168,8 @@ export interface TelemetryData {
   gpuTempC: number;
   gpuHotspotC: number;
   gpuClockMhz: number;
+  gpuMemClockMhz?: number;
+  gpuVoltageV?: number;
   gpuFanRpm: number;
   gpuFanPct?: number;
   gpuVramUsedMb: number;

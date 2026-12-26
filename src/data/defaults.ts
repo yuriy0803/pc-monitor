@@ -1,4 +1,4 @@
-import type { BarStyle, ColorTheme, DesignStyle, MonitorConfig, ResolutionPreset, TelemetryData } from '../types/monitor';
+import type { BarStyle, BotCardKey, ColorTheme, DesignStyle, MonitorConfig, QuickProfileId, ResolutionPreset, RowKey, TelemetryData } from '../types/monitor';
 
 export interface DesignStylePreset {
   id: DesignStyle;
@@ -306,6 +306,18 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   showDriveIo: true,
   showGpuFanPct: true,
   showTempSparkline: true,
+  showMemClock: true,
+  showVoltages: true,
+
+  tempAlertsEnabled: true,
+  tempAlertHighlight: true,
+  tempAlertToast: true,
+
+  swapTopRow: false,
+  swapMidRow: false,
+  rowOrder: ['top', 'mid', 'bot'],
+  botCardOrder: ['ram', 'net', 'storage'],
+  activeQuickProfile: 'standard',
 
   rememberPosition: true,
   enableTrayIcon: true,
@@ -317,6 +329,119 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   theme: COLOR_THEMES[0],
 };
 
+export interface QuickProfilePreset {
+  id: QuickProfileId;
+  label: string;
+  description: string;
+}
+
+export const QUICK_PROFILES: QuickProfilePreset[] = [
+  { id: 'standard', label: 'Standard', description: 'Alle Karten · Apex Obsidian · 1000 ms' },
+  { id: 'gaming', label: 'Gaming', description: 'FPS, CPU & GPU Fokus · 500 ms · Warnungen an' },
+  { id: 'idle', label: 'Idle', description: 'Ruhige Übersicht · Studio Minimal · 1500 ms' },
+  { id: 'silent', label: 'Silent', description: 'Minimal · Hohe Ruhe · 2000 ms · Kein Toast' },
+];
+
+export function applyQuickProfile(config: MonitorConfig, id: QuickProfileId): MonitorConfig {
+  const apex = COLOR_THEMES.find((t) => t.id === 'apex-obsidian') ?? config.theme;
+  const minimal = COLOR_THEMES.find((t) => t.id === 'studio-minimal') ?? config.theme;
+  const ember = COLOR_THEMES.find((t) => t.id === 'amd-ember') ?? config.theme;
+  const ice = COLOR_THEMES.find((t) => t.id === 'nordic-ice') ?? config.theme;
+
+  if (id === 'gaming') {
+    return {
+      ...config,
+      activeQuickProfile: 'gaming',
+      designStyle: 'apex',
+      theme: ember,
+      refreshMs: 500,
+      layoutMode: 'enhanced',
+      showClockCard: false,
+      showFpsCard: true,
+      showCpuCard: true,
+      showGpuCard: true,
+      showRamCard: true,
+      showNetworkCard: false,
+      showStorageCard: false,
+      showFpsGraph: true,
+      showVramBar: true,
+      showPeakValues: true,
+      showMemClock: true,
+      showVoltages: true,
+      showTempSparkline: true,
+      tempAlertsEnabled: true,
+      tempAlertHighlight: true,
+      tempAlertToast: true,
+    };
+  }
+  if (id === 'idle') {
+    return {
+      ...config,
+      activeQuickProfile: 'idle',
+      designStyle: 'minimal',
+      theme: minimal,
+      refreshMs: 1500,
+      showClockCard: true,
+      showFpsCard: true,
+      showCpuCard: true,
+      showGpuCard: true,
+      showRamCard: true,
+      showNetworkCard: true,
+      showStorageCard: true,
+      showFpsGraph: true,
+      showTempSparkline: true,
+      tempAlertsEnabled: true,
+      tempAlertHighlight: true,
+      tempAlertToast: false,
+    };
+  }
+  if (id === 'silent') {
+    return {
+      ...config,
+      activeQuickProfile: 'silent',
+      designStyle: 'minimal',
+      theme: ice,
+      refreshMs: 2000,
+      showClockCard: true,
+      showFpsCard: false,
+      showCpuCard: true,
+      showGpuCard: true,
+      showRamCard: true,
+      showNetworkCard: false,
+      showStorageCard: true,
+      showTempSparkline: false,
+      showVoltages: false,
+      tempAlertsEnabled: true,
+      tempAlertHighlight: true,
+      tempAlertToast: false,
+    };
+  }
+  return {
+    ...config,
+    activeQuickProfile: 'standard',
+    designStyle: 'apex',
+    theme: apex,
+    refreshMs: 1000,
+    layoutMode: 'enhanced',
+    showClockCard: true,
+    showFpsCard: true,
+    showCpuCard: true,
+    showGpuCard: true,
+    showRamCard: true,
+    showNetworkCard: true,
+    showStorageCard: true,
+    showFpsGraph: true,
+    showVramBar: true,
+    showPeakValues: true,
+    showMemClock: true,
+    showVoltages: true,
+    showTempSparkline: true,
+    tempAlertsEnabled: true,
+    tempAlertHighlight: true,
+    tempAlertToast: true,
+  };
+}
+
 export const SCREENSHOT_TELEMETRY: TelemetryData = {
   cpuLoad: 6,
   cpuPowerW: 33.5,
@@ -324,6 +449,7 @@ export const SCREENSHOT_TELEMETRY: TelemetryData = {
   cpuClockMhz: 5050,
   cpuFanRpm: 2419,
   cpuPeakTempC: 48,
+  cpuVoltageV: 1.18,
   cpuTempHistory: [38, 39, 40, 39, 41, 42, 40, 41, 43, 41, 40, 42, 41, 40, 41, 41],
 
   gpuLoad: 16,
@@ -331,6 +457,8 @@ export const SCREENSHOT_TELEMETRY: TelemetryData = {
   gpuTempC: 51,
   gpuHotspotC: 59,
   gpuClockMhz: 1461,
+  gpuMemClockMhz: 2480,
+  gpuVoltageV: 0.92,
   gpuFanRpm: 0,
   gpuFanPct: 0,
   gpuVramUsedMb: 2331,
@@ -398,12 +526,15 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     cpuClockMhz: 5050,
     cpuFanRpm: 1780,
     cpuPeakTempC: 72,
+    cpuVoltageV: 1.24,
     cpuTempHistory: [54, 58, 62, 61, 65, 67, 64, 68, 69, 66, 67, 70, 68, 66, 67, 67],
     gpuLoad: 96,
     gpuPowerW: 318.4,
     gpuTempC: 69,
     gpuHotspotC: 83,
     gpuClockMhz: 2540,
+    gpuMemClockMhz: 2500,
+    gpuVoltageV: 1.08,
     gpuFanRpm: 1940,
     gpuFanPct: 65,
     gpuVramUsedMb: 14820,
@@ -437,11 +568,14 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     cpuClockMhz: 4920,
     cpuFanRpm: 2540,
     cpuPeakTempC: 86,
+    cpuVoltageV: 1.31,
     gpuLoad: 100,
     gpuPowerW: 352.8,
     gpuTempC: 82,
     gpuHotspotC: 97,
     gpuClockMhz: 2610,
+    gpuMemClockMhz: 2600,
+    gpuVoltageV: 1.14,
     gpuFanRpm: 2880,
     gpuVramUsedMb: 21460,
     gpuPeakTempC: 83,
@@ -527,6 +661,13 @@ show_drive_temps=${config.showDriveTemps ? 1 : 0}
 show_drive_io=${config.showDriveIo ? 1 : 0}
 show_gpu_fan_pct=${config.showGpuFanPct ? 1 : 0}
 show_temp_sparkline=${config.showTempSparkline ? 1 : 0}
+show_mem_clock=${config.showMemClock !== false ? 1 : 0}
+show_voltages=${config.showVoltages !== false ? 1 : 0}
+swap_top_row=${config.swapTopRow ? 1 : 0}
+swap_mid_row=${config.swapMidRow ? 1 : 0}
+row_order=${(config.rowOrder ?? ['top', 'mid', 'bot']).join(',')}
+bot_order=${(config.botCardOrder ?? ['ram', 'net', 'storage']).join(',')}
+quick_profile=${config.activeQuickProfile ?? 'standard'}
 hidden_drives=${config.drives.filter((d) => d.enabled === false).map((d) => d.label.replace(/\\+$/, '')).join(',')}
 card_radius=${config.cardRadius}
 border_width=${config.borderWidth}
@@ -560,6 +701,9 @@ load_warn_pct=${config.loadWarnPct}
 load_crit_pct=${config.loadCritPct}
 fan_warn_rpm=${config.fanWarnRpm}
 fan_crit_rpm=${config.fanCritRpm}
+temp_alerts_enabled=${config.tempAlertsEnabled !== false ? 1 : 0}
+temp_alert_highlight=${config.tempAlertHighlight !== false ? 1 : 0}
+temp_alert_toast=${config.tempAlertToast !== false ? 1 : 0}
 
 [Colors]
 background=${config.theme.background}
@@ -666,6 +810,26 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'show_gpu_fan') { next.showGpuFan = toBool(val); applied++; }
       else if (key === 'show_gpu_fan_pct') { next.showGpuFanPct = toBool(val); applied++; }
       else if (key === 'show_temp_sparkline') { next.showTempSparkline = toBool(val); applied++; }
+      else if (key === 'show_mem_clock') { next.showMemClock = toBool(val); applied++; }
+      else if (key === 'show_voltages') { next.showVoltages = toBool(val); applied++; }
+      else if (key === 'swap_top_row') { next.swapTopRow = toBool(val); applied++; }
+      else if (key === 'swap_mid_row') { next.swapMidRow = toBool(val); applied++; }
+      else if (key === 'row_order') {
+        const items = val.split(',').map((s) => s.trim().toLowerCase()).filter((s): s is RowKey => s === 'top' || s === 'mid' || s === 'bot');
+        const full: RowKey[] = [...new Set([...items, 'top', 'mid', 'bot'] as RowKey[])];
+        next.rowOrder = full.slice(0, 3);
+        applied++;
+      }
+      else if (key === 'bot_order') {
+        const items = val.split(',').map((s) => s.trim().toLowerCase()).filter((s): s is BotCardKey => s === 'ram' || s === 'net' || s === 'storage');
+        const full: BotCardKey[] = [...new Set([...items, 'ram', 'net', 'storage'] as BotCardKey[])];
+        next.botCardOrder = full.slice(0, 3);
+        applied++;
+      }
+      else if (key === 'quick_profile' && (val === 'standard' || val === 'gaming' || val === 'idle' || val === 'silent')) {
+        next.activeQuickProfile = val;
+        applied++;
+      }
       else if (key === 'show_ram_spec') { next.showRamSpec = toBool(val); applied++; }
       else if (key === 'show_ram_used_free') { next.showRamUsedFree = toBool(val); applied++; }
       else if (key === 'show_net_ip') { next.showNetIp = toBool(val); applied++; }
@@ -704,6 +868,9 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'load_crit_pct') { next.loadCritPct = toNum(val, next.loadCritPct); applied++; }
       else if (key === 'fan_warn_rpm') { next.fanWarnRpm = toNum(val, next.fanWarnRpm); applied++; }
       else if (key === 'fan_crit_rpm') { next.fanCritRpm = toNum(val, next.fanCritRpm); applied++; }
+      else if (key === 'temp_alerts_enabled') { next.tempAlertsEnabled = toBool(val); applied++; }
+      else if (key === 'temp_alert_highlight') { next.tempAlertHighlight = toBool(val); applied++; }
+      else if (key === 'temp_alert_toast') { next.tempAlertToast = toBool(val); applied++; }
     } else if (section === 'Colors' && isHex(val)) {
       next.theme.id = 'custom';
       next.theme.name = 'Importiert';

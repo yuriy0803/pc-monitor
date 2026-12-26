@@ -1,7 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import Highcharts from 'highcharts';
-import { Settings } from 'lucide-react';
-import type { DesignStyle, MonitorConfig, TelemetryData } from '../types/monitor';
+import { AlertTriangle, Settings } from 'lucide-react';
+import type { BotCardKey, DesignStyle, MonitorConfig, RowKey, TelemetryData } from '../types/monitor';
+
+type DragCardKey = 'clock' | 'fps' | 'cpu' | 'gpu' | BotCardKey;
 
 interface SensorPanelProps {
   config: MonitorConfig;
@@ -9,6 +11,7 @@ interface SensorPanelProps {
   isFullscreen?: boolean;
   onExitFullscreen?: () => void;
   onOpenSettings?: () => void;
+  onConfigChange?: (next: MonitorConfig) => void;
 }
 
 function CpuIcon({ color, size = 44 }: { color: string; size?: number }) {
@@ -822,10 +825,13 @@ export function SensorPanel({
   isFullscreen = false,
   onExitFullscreen,
   onOpenSettings,
+  onConfigChange,
 }: SensorPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [boxSize, setBoxSize] = useState({ w: 960, h: 540 });
   const [now, setNow] = useState(() => new Date());
+  const [dragCard, setDragCard] = useState<DragCardKey | null>(null);
+  const [dragOver, setDragOver] = useState<DragCardKey | null>(null);
   const designStyle: DesignStyle = config.designStyle ?? 'apex';
   const isModern = designStyle !== 'classic';
   const isGlass = designStyle === 'glass';
@@ -924,6 +930,33 @@ export function SensorPanel({
   const gpuFanColor = getSemanticColor(telemetry.gpuFanRpm, config.fanWarnRpm, config.fanCritRpm, theme.barGood, theme.barWarn, theme.barCrit);
   const ramBarColor = getSemanticColor(telemetry.ramLoad, config.loadWarnPct, config.loadCritPct, theme.barGood, theme.barWarn, theme.barCrit);
 
+  const alertsEnabled = config.tempAlertsEnabled !== false;
+  const alertHighlight = alertsEnabled && config.tempAlertHighlight !== false;
+  const alertToast = alertsEnabled && config.tempAlertToast !== false;
+  const cpuAlert: 'none' | 'warn' | 'crit' = !alertsEnabled
+    ? 'none'
+    : telemetry.cpuTempC >= config.tempCritC
+    ? 'crit'
+    : telemetry.cpuTempC >= config.tempWarnC
+    ? 'warn'
+    : 'none';
+  const gpuAlert: 'none' | 'warn' | 'crit' = !alertsEnabled
+    ? 'none'
+    : telemetry.gpuTempC >= config.tempCritC || telemetry.gpuHotspotC >= config.tempCritC + 12
+    ? 'crit'
+    : telemetry.gpuTempC >= config.tempWarnC || telemetry.gpuHotspotC >= config.tempWarnC + 10
+    ? 'warn'
+    : 'none';
+
+  const getAlertStyle = (level: 'none' | 'warn' | 'crit'): React.CSSProperties => {
+    if (!alertHighlight || level === 'none') return {};
+    const c = level === 'crit' ? theme.barCrit : theme.barWarn;
+    return {
+      border: `${Math.max(2, config.borderWidth)}px solid ${hexToRgba(c, level === 'crit' ? 0.92 : 0.65)}`,
+      boxShadow: `0 0 ${level === 'crit' ? 32 : 20}px ${hexToRgba(c, level === 'crit' ? 0.28 : 0.16)}, inset 0 1px 0 ${hexToRgba(c, 0.25)}`,
+    };
+  };
+
   const downFmt = formatNetSpeed(telemetry.netDownKbs);
   const upFmt = formatNetSpeed(telemetry.netUpKbs);
   const vramPct = Math.min(100, (telemetry.gpuVramUsedMb / Math.max(1, config.gpuVramTotalMb)) * 100);
@@ -931,6 +964,75 @@ export function SensorPanel({
   const pad = Math.round(28 * config.paddingScale);
   const gap = Math.round(24 * config.paddingScale);
   const fScale = config.fontScale;
+
+  const rowOrder: RowKey[] =
+    Array.isArray(config.rowOrder) && config.rowOrder.length === 3 ? config.rowOrder : ['top', 'mid', 'bot'];
+  const botCardOrder: BotCardKey[] =
+    Array.isArray(config.botCardOrder) && config.botCardOrder.length === 3 ? config.botCardOrder : ['ram', 'net', 'storage'];
+
+  const canDrag = Boolean(onConfigChange && !isFullscreen);
+  const canDropOn = (target: DragCardKey): boolean => {
+    if (!dragCard || dragCard === target) return false;
+    if ((dragCard === 'clock' || dragCard === 'fps') && (target === 'clock' || target === 'fps')) return true;
+    if ((dragCard === 'cpu' || dragCard === 'gpu') && (target === 'cpu' || target === 'gpu')) return true;
+    const botSet = new Set<string>(['ram', 'net', 'storage']);
+    return botSet.has(dragCard) && botSet.has(target);
+  };
+
+  const handleCardDrop = (target: DragCardKey) => {
+    if (!onConfigChange || !dragCard || !canDropOn(target)) {
+      setDragCard(null);
+      setDragOver(null);
+      return;
+    }
+    if (dragCard === 'clock' || dragCard === 'fps') {
+      onConfigChange({ ...config, swapTopRow: !config.swapTopRow });
+    } else if (dragCard === 'cpu' || dragCard === 'gpu') {
+      onConfigChange({ ...config, swapMidRow: !config.swapMidRow });
+    } else {
+      const nextOrder = [...botCardOrder];
+      const i = nextOrder.indexOf(dragCard as BotCardKey);
+      const j = nextOrder.indexOf(target as BotCardKey);
+      if (i !== -1 && j !== -1) {
+        [nextOrder[i], nextOrder[j]] = [nextOrder[j], nextOrder[i]];
+        onConfigChange({ ...config, botCardOrder: nextOrder });
+      }
+    }
+    setDragCard(null);
+    setDragOver(null);
+  };
+
+  const dndProps = (key: DragCardKey) => ({
+    draggable: canDrag,
+    onDragStart: () => setDragCard(key),
+    onDragOver: (e: React.DragEvent) => {
+      if (canDropOn(key)) {
+        e.preventDefault();
+        if (dragOver !== key) setDragOver(key);
+      }
+    },
+    onDragLeave: () => {
+      if (dragOver === key) setDragOver(null);
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      handleCardDrop(key);
+    },
+    onDragEnd: () => {
+      setDragCard(null);
+      setDragOver(null);
+    },
+  });
+
+  const dndStyle = (key: DragCardKey): React.CSSProperties => {
+    if (dragOver === key && canDropOn(key)) {
+      return { outline: `2px dashed ${theme.gaugeAccent}`, outlineOffset: '-2px', cursor: 'grabbing' };
+    }
+    if (dragCard === key) {
+      return { opacity: 0.72, cursor: 'grabbing' };
+    }
+    return canDrag ? { cursor: 'grab' } : {};
+  };
 
   const topCount = (config.showClockCard ? 1 : 0) + (config.showFpsCard ? 1 : 0);
   const midCount = (config.showCpuCard ? 1 : 0) + (config.showGpuCard ? 1 : 0);
@@ -1076,12 +1178,41 @@ export function SensorPanel({
             </button>
           )}
 
-          {/* ROW 1: Clock/Motherboard + FPS/Graph */}
-          {topCount > 0 && (
+          {/* Critical Temperature Toast Banner */}
+          {alertToast && (cpuAlert === 'crit' || gpuAlert === 'crit') && (
             <div
+              className="absolute z-30 flex items-center gap-3 px-5 py-2.5 rounded-lg font-mono text-[18px] shadow-2xl"
+              style={{
+                bottom: `${pad + 14}px`,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                backgroundColor: hexToRgba('#14080a', 0.94),
+                border: `1.5px solid ${theme.barCrit}`,
+                color: theme.textPrimary,
+                boxShadow: `0 0 28px ${hexToRgba(theme.barCrit, 0.35)}`,
+              }}
+            >
+              <AlertTriangle size={20} color={theme.barCrit} />
+              <span className="font-semibold" style={{ color: theme.barCrit }}>Temperatur-Warnung:</span>
+              <span>
+                {cpuAlert === 'crit' ? `CPU ${Math.round(telemetry.cpuTempC)}°C` : ''}
+                {cpuAlert === 'crit' && gpuAlert === 'crit' ? ' · ' : ''}
+                {gpuAlert === 'crit'
+                  ? `GPU ${Math.round(telemetry.gpuTempC)}°C (Hotspot ${Math.round(telemetry.gpuHotspotC)}°C)`
+                  : ''}
+              </span>
+            </div>
+          )}
+
+          {rowOrder.map((rowKey) => {
+            if (rowKey === 'top' && topCount > 0) {
+              return (
+            <div
+              key="row-top"
               style={{
                 display: 'grid',
-                gridTemplateColumns: topCount === 2 ? '0.92fr 1.08fr' : '1fr',
+                gridTemplateColumns:
+                  topCount === 2 ? (config.swapTopRow ? '1.08fr 0.92fr' : '0.92fr 1.08fr') : '1fr',
                 gap: `${gap}px`,
                 height: '190px',
                 flexShrink: 0,
@@ -1090,8 +1221,11 @@ export function SensorPanel({
               {/* Top Left: Clock / Date / Volume / Motherboard */}
               {config.showClockCard && (
                 <div
+                  {...dndProps('clock')}
                   style={{
                     ...cardStyle,
+                    ...dndStyle('clock'),
+                    order: config.swapTopRow ? 2 : 1,
                     padding: '20px 36px',
                     display: 'flex',
                     alignItems: 'center',
@@ -1179,8 +1313,11 @@ export function SensorPanel({
               {/* Top Right: FPS + Hz + VRAM + Graph */}
               {config.showFpsCard && (
                 <div
+                  {...dndProps('fps')}
                   style={{
                     ...cardStyle,
+                    ...dndStyle('fps'),
+                    order: config.swapTopRow ? 1 : 2,
                     padding: '18px 28px 18px 36px',
                     display: 'flex',
                     alignItems: 'center',
@@ -1295,11 +1432,12 @@ export function SensorPanel({
                 </div>
               )}
             </div>
-          )}
-
-          {/* ROW 2: CPU + GPU */}
-          {midCount > 0 && (
+              );
+            }
+            if (rowKey === 'mid' && midCount > 0) {
+              return (
             <div
+              key="row-mid"
               style={{
                 display: 'grid',
                 gridTemplateColumns: `repeat(${midCount}, 1fr)`,
@@ -1311,8 +1449,12 @@ export function SensorPanel({
               {/* Middle Left: CPU */}
               {config.showCpuCard && (
                 <div
+                  {...dndProps('cpu')}
                   style={{
                     ...cardStyle,
+                    ...getAlertStyle(cpuAlert),
+                    ...dndStyle('cpu'),
+                    order: config.swapMidRow ? 2 : 1,
                     padding: '30px 40px',
                     display: 'flex',
                     flexDirection: 'column',
@@ -1333,6 +1475,14 @@ export function SensorPanel({
                           <span>Prozessor</span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono tabular-nums">Max {config.cpuMaxClockMhz} MHz</span>
+                          {config.showVoltages !== false && (telemetry.cpuVoltageV ?? 0) > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums" style={{ color: theme.textPrimary }}>
+                                {(telemetry.cpuVoltageV ?? 0).toFixed(2)} V
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1448,8 +1598,12 @@ export function SensorPanel({
               {/* Middle Right: GPU */}
               {config.showGpuCard && (
                 <div
+                  {...dndProps('gpu')}
                   style={{
                     ...cardStyle,
+                    ...getAlertStyle(gpuAlert),
+                    ...dndStyle('gpu'),
+                    order: config.swapMidRow ? 1 : 2,
                     padding: '30px 40px',
                     display: 'flex',
                     flexDirection: 'column',
@@ -1470,6 +1624,22 @@ export function SensorPanel({
                           <span>Grafikkarte</span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono tabular-nums">{(config.gpuVramTotalMb / 1024).toFixed(0)} GB VRAM</span>
+                          {config.showMemClock !== false && (telemetry.gpuMemClockMhz ?? 0) > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums" style={{ color: theme.textPrimary }}>
+                                {Math.round(telemetry.gpuMemClockMhz ?? 0)} MHz
+                              </span>
+                            </>
+                          )}
+                          {config.showVoltages !== false && (telemetry.gpuVoltageV ?? 0) > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums" style={{ color: theme.textPrimary }}>
+                                {(telemetry.gpuVoltageV ?? 0).toFixed(2)} V
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1619,15 +1789,22 @@ export function SensorPanel({
                 </div>
               )}
             </div>
-          )}
-
-          {/* ROW 3: RAM + Network + Storage */}
-          {botCount > 0 && (
+              );
+            }
+            if (rowKey === 'bot' && botCount > 0) {
+              const weightMap: Record<BotCardKey, string> = { ram: '0.88fr', net: '1.02fr', storage: '1.1fr' };
+              const visibleKeys = botCardOrder.filter((k) =>
+                k === 'ram' ? config.showRamCard : k === 'net' ? config.showNetworkCard : config.showStorageCard
+              );
+              return (
             <div
+              key="row-bot"
               style={{
                 display: 'grid',
                 gridTemplateColumns:
-                  botCount === 3 ? '0.88fr 1.02fr 1.1fr' : `repeat(${botCount}, 1fr)`,
+                  visibleKeys.length === 3
+                    ? visibleKeys.map((k) => weightMap[k]).join(' ')
+                    : `repeat(${botCount}, 1fr)`,
                 gap: `${gap}px`,
                 height: midCount === 0 ? undefined : '256px',
                 flex: midCount === 0 ? 1 : undefined,
@@ -1638,8 +1815,11 @@ export function SensorPanel({
               {/* Bottom Left: RAM */}
               {config.showRamCard && (
                 <div
+                  {...dndProps('ram')}
                   style={{
                     ...cardStyle,
+                    ...dndStyle('ram'),
+                    order: botCardOrder.indexOf('ram') + 1,
                     padding: '24px 32px',
                     display: 'flex',
                     flexDirection: 'column',
@@ -1722,8 +1902,11 @@ export function SensorPanel({
               {/* Bottom Center: Network */}
               {config.showNetworkCard && (
                 <div
+                  {...dndProps('net')}
                   style={{
                     ...cardStyle,
+                    ...dndStyle('net'),
+                    order: botCardOrder.indexOf('net') + 1,
                     padding: '24px 32px',
                     display: 'flex',
                     flexDirection: 'column',
@@ -1800,8 +1983,11 @@ export function SensorPanel({
               {/* Bottom Right: Storage */}
               {config.showStorageCard && (
                 <div
+                  {...dndProps('storage')}
                   style={{
                     ...cardStyle,
+                    ...dndStyle('storage'),
+                    order: botCardOrder.indexOf('storage') + 1,
                     padding: driveCount >= 4 ? '20px 30px' : '24px 32px',
                     display: 'flex',
                     flexDirection: 'column',
@@ -1914,7 +2100,10 @@ export function SensorPanel({
                 </div>
               )}
             </div>
-          )}
+              );
+            }
+            return null;
+          })}
         </div>
       </div>
     </div>

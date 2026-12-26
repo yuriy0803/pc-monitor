@@ -1,5 +1,10 @@
 import { useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowLeftRight,
+  ArrowRight,
+  ArrowUp,
+  ArrowDown,
   Cpu,
   Download,
   Gauge,
@@ -12,8 +17,16 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { COLOR_THEMES, DESIGN_STYLES, RESOLUTION_PRESETS, createConfigIni, parseConfigIni } from '../data/defaults';
-import type { BarStyle, DesignStyle, MonitorConfig, SavedProfile, SimProfile } from '../types/monitor';
+import {
+  COLOR_THEMES,
+  DESIGN_STYLES,
+  QUICK_PROFILES,
+  RESOLUTION_PRESETS,
+  applyQuickProfile,
+  createConfigIni,
+  parseConfigIni,
+} from '../data/defaults';
+import type { BarStyle, BotCardKey, DesignStyle, MonitorConfig, RowKey, SavedProfile, SimProfile } from '../types/monitor';
 
 const PROFILES_STORAGE_KEY = 'pc-monitor-studio-profiles-v1';
 
@@ -674,6 +687,7 @@ export function ControlSidebar({
               <ToggleRow label="Lüfter (RPM)" checked={config.showCpuFan} onChange={(v) => update('showCpuFan', v)} />
               <ToggleRow label="Temp-Verlauf (Diagramm)" checked={config.showTempSparkline} onChange={(v) => update('showTempSparkline', v)} />
               <ToggleRow label="Max-Wert (Peak)" checked={config.showPeakValues} onChange={(v) => update('showPeakValues', v)} />
+              <ToggleRow label="Spannung (V)" checked={config.showVoltages !== false} onChange={(v) => update('showVoltages', v)} />
             </SensorGroup>
 
             <SensorGroup
@@ -684,6 +698,8 @@ export function ControlSidebar({
               <ToggleRow label="Leistung (Watt)" checked={config.showGpuPower} onChange={(v) => update('showGpuPower', v)} />
               <ToggleRow label="Temperatur (°C)" checked={config.showGpuTemp} onChange={(v) => update('showGpuTemp', v)} />
               <ToggleRow label="Takt (MHz)" checked={config.showGpuClock} onChange={(v) => update('showGpuClock', v)} />
+              <ToggleRow label="VRAM-Takt (MHz)" checked={config.showMemClock !== false} onChange={(v) => update('showMemClock', v)} />
+              <ToggleRow label="Spannung (V)" checked={config.showVoltages !== false} onChange={(v) => update('showVoltages', v)} />
               <ToggleRow label="Lüfter (RPM)" checked={config.showGpuFan} onChange={(v) => update('showGpuFan', v)} />
               <ToggleRow label="Lüfter % & Zero-RPM" checked={config.showGpuFanPct} onChange={(v) => update('showGpuFanPct', v)} />
               <ToggleRow label="VRAM-Balken" checked={config.showVramBar} onChange={(v) => update('showVramBar', v)} />
@@ -855,6 +871,30 @@ export function ControlSidebar({
         {activeTab === 'design' && (
           <>
             <div>
+              <h3 className="text-xs font-semibold text-slate-200 mb-2">Schnellprofile</h3>
+              <div className="grid grid-cols-2 gap-1.5">
+                {QUICK_PROFILES.map((p) => {
+                  const active = (config.activeQuickProfile ?? 'standard') === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => onChange(applyQuickProfile(config, p.id))}
+                      className={`px-2.5 py-2 rounded-md border text-left transition-colors ${
+                        active
+                          ? 'bg-cyan-500/12 border-cyan-400/70 text-zinc-100'
+                          : 'bg-zinc-950/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold leading-tight">{p.label}</div>
+                      <div className="text-[10px] text-zinc-400 mt-0.5 truncate">{p.description}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800/80">
               <h3 className="text-xs font-semibold text-slate-200 mb-2">Design-Stil</h3>
               <div className="space-y-1.5">
                 {DESIGN_STYLES.map((style) => {
@@ -980,6 +1020,95 @@ export function ControlSidebar({
               <SliderRow label="Schriftgröße" value={Math.round(config.fontScale * 100)} min={80} max={115} unit="%" onChange={(v) => update('fontScale', v / 100)} />
             </div>
 
+            <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-zinc-200">Karten-Reihenfolge</h3>
+                <span className="text-[10px] text-zinc-500">oder Drag & Drop</span>
+              </div>
+              {(() => {
+                const rowOrder: RowKey[] =
+                  Array.isArray(config.rowOrder) && config.rowOrder.length === 3 ? config.rowOrder : ['top', 'mid', 'bot'];
+                const botOrder: BotCardKey[] =
+                  Array.isArray(config.botCardOrder) && config.botCardOrder.length === 3 ? config.botCardOrder : ['ram', 'net', 'storage'];
+                const rowLabel: Record<RowKey, string> = { top: 'Uhr / FPS', mid: 'CPU / GPU', bot: 'RAM / Net / Speicher' };
+                const botLabel: Record<BotCardKey, string> = { ram: 'RAM', net: 'Netzwerk', storage: 'Speicher' };
+                const moveRow = (idx: number, dir: -1 | 1) => {
+                  const target = idx + dir;
+                  if (target < 0 || target >= rowOrder.length) return;
+                  const next = [...rowOrder];
+                  [next[idx], next[target]] = [next[target], next[idx]];
+                  update('rowOrder', next);
+                };
+                const moveBot = (idx: number, dir: -1 | 1) => {
+                  const target = idx + dir;
+                  if (target < 0 || target >= botOrder.length) return;
+                  const next = [...botOrder];
+                  [next[idx], next[target]] = [next[target], next[idx]];
+                  update('botCardOrder', next);
+                };
+                return (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => update('swapTopRow', !config.swapTopRow)}
+                        className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-[11px] font-medium rounded border transition-colors ${
+                          config.swapTopRow ? 'bg-cyan-500/12 border-cyan-400/60 text-zinc-100' : 'bg-zinc-950/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        <ArrowLeftRight size={11} />
+                        Uhr ↔ FPS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => update('swapMidRow', !config.swapMidRow)}
+                        className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-[11px] font-medium rounded border transition-colors ${
+                          config.swapMidRow ? 'bg-cyan-500/12 border-cyan-400/60 text-zinc-100' : 'bg-zinc-950/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        <ArrowLeftRight size={11} />
+                        CPU ↔ GPU
+                      </button>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[10px] text-zinc-500 uppercase tracking-wide">Zeilen</div>
+                      {rowOrder.map((rk, i) => (
+                        <div key={rk} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-zinc-950/60 border border-zinc-800/90 text-[11px] text-zinc-300">
+                          <span className="truncate">{rowLabel[rk]}</span>
+                          <span className="flex items-center gap-0.5 shrink-0">
+                            <button type="button" disabled={i === 0} onClick={() => moveRow(i, -1)} className="p-0.5 rounded hover:bg-zinc-800 disabled:opacity-25">
+                              <ArrowUp size={12} />
+                            </button>
+                            <button type="button" disabled={i === rowOrder.length - 1} onClick={() => moveRow(i, 1)} className="p-0.5 rounded hover:bg-zinc-800 disabled:opacity-25">
+                              <ArrowDown size={12} />
+                            </button>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[10px] text-zinc-500 uppercase tracking-wide">Untere Reihe</div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {botOrder.map((bk, i) => (
+                          <div key={bk} className="flex flex-col items-center gap-1 px-1 py-1 rounded bg-zinc-950/60 border border-zinc-800/90 text-[10px] text-zinc-300">
+                            <span className="truncate font-medium">{botLabel[bk]}</span>
+                            <span className="flex items-center gap-1">
+                              <button type="button" disabled={i === 0} onClick={() => moveBot(i, -1)} className="p-0.5 rounded hover:bg-zinc-800 disabled:opacity-25">
+                                <ArrowLeft size={10} />
+                              </button>
+                              <button type="button" disabled={i === botOrder.length - 1} onClick={() => moveBot(i, 1)} className="p-0.5 rounded hover:bg-zinc-800 disabled:opacity-25">
+                                <ArrowRight size={10} />
+                              </button>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
             <div className="pt-3 border-t border-zinc-800/80 space-y-2">
               <ToggleRow label="Hardware-Icons" checked={config.showIcons} onChange={(v) => update('showIcons', v)} />
               <ToggleRow label="FPS-Oszilloskop" checked={config.showFpsGraph} onChange={(v) => update('showFpsGraph', v)} />
@@ -1010,9 +1139,28 @@ export function ControlSidebar({
               <SliderRow label="Kritisch (Rot)" value={config.fanCritRpm} min={1200} max={3200} step={100} unit=" RPM" onChange={(v) => update('fanCritRpm', v)} />
             </div>
 
+            <div className="space-y-2 pt-3 border-t border-zinc-800/80">
+              <h3 className="text-xs font-semibold text-zinc-200">Temperatur-Warnungen</h3>
+              <ToggleRow
+                label="Warnungen aktiv"
+                checked={config.tempAlertsEnabled !== false}
+                onChange={(v) => update('tempAlertsEnabled', v)}
+              />
+              <ToggleRow
+                label="Karten-Rahmen hervorheben"
+                checked={config.tempAlertHighlight !== false}
+                onChange={(v) => update('tempAlertHighlight', v)}
+              />
+              <ToggleRow
+                label="Meldung / Tray-Toast (Kritisch)"
+                checked={config.tempAlertToast !== false}
+                onChange={(v) => update('tempAlertToast', v)}
+              />
+            </div>
+
             <div className="pt-4 border-t border-zinc-800/80 space-y-2">
               <p className="text-[11px] text-zinc-400 leading-relaxed">
-                Alle Grenzwerte werden direkt in <span className="font-mono text-zinc-200">config.ini</span> und in den C++-Quellcode übernommen.
+                Alle Grenzwerte und Warnungen werden direkt in <span className="font-mono text-zinc-200">config.ini</span> und in den C++-Quellcode übernommen (inkl. Windows Tray-Meldung).
               </p>
             </div>
           </>
