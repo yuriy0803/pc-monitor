@@ -324,6 +324,7 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   activeQuickProfile: 'standard',
 
   bgOpacity: 100,
+  bgBlur: true,
   windowOpacity: 100,
   bgImagePath: '',
   bgImageDataUrl: '',
@@ -804,6 +805,7 @@ click_through=${config.clickThrough ? 1 : 0}
 auto_game_profile=${config.autoGameProfile ? 1 : 0}
 auto_game_threshold_pct=${config.autoGameThresholdPct ?? 45}
 bg_opacity=${config.bgOpacity ?? 100}
+bg_blur=${config.bgBlur === false ? 0 : 1}
 window_opacity=${config.windowOpacity ?? 100}
 
 [Sensors]
@@ -991,6 +993,7 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'auto_game_profile') { next.autoGameProfile = toBool(val); applied++; }
       else if (key === 'auto_game_threshold_pct') { next.autoGameThresholdPct = Math.max(20, Math.min(95, Math.round(toNum(val, 45)))); applied++; }
       else if (key === 'bg_opacity') { next.bgOpacity = Math.max(0, Math.min(100, Math.round(toNum(val, 100)))); applied++; }
+      else if (key === 'bg_blur') { next.bgBlur = toBool(val); applied++; }
       else if (key === 'window_opacity') { next.windowOpacity = Math.max(20, Math.min(100, Math.round(toNum(val, 100)))); applied++; }
     } else if (section === 'Sensors') {
       if (key === 'fps_games_only') { next.fpsGamesOnly = toBool(val); applied++; }

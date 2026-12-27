@@ -1335,6 +1335,12 @@ export function ControlSidebar({
                 })}
               </div>
 
+              <ToggleRow
+                label="Weichzeichnung (Windows DWM-Blur)"
+                checked={config.bgBlur !== false}
+                onChange={(v) => update('bgBlur', v)}
+              />
+
               <div className="pt-2 border-t border-zinc-800/60 space-y-2.5">
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">

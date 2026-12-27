@@ -4,6 +4,7 @@ import { ArrowLeft, Download, Pause, Play, Trash2 } from 'lucide-react';
 import type { MonitorConfig, TempHistorySample } from '../types/monitor';
 
 type RangeKey = '60' | '180' | '300' | 'all';
+type HistoryTab = 'temps' | 'fps';
 
 interface TempHistoryViewProps {
   config: MonitorConfig;
@@ -56,14 +57,32 @@ function getTempStatus(tempC: number, warnC: number, critC: number, barGood: str
   return { label: 'Nominal', color: barGood };
 }
 
+function getFpsStatus(fps: number, low1: number, barGood: string, barWarn: string, barCrit: string) {
+  if (fps <= 0) return { label: 'Leerlauf', color: '#94a3b8' };
+  const dropRatio = fps > 0 ? low1 / fps : 1;
+  if (fps < 40 || dropRatio < 0.58) return { label: 'Ruckler', color: barCrit };
+  if (fps < 60 || dropRatio < 0.74) return { label: 'Unruhig', color: barWarn };
+  return { label: 'Flüssig', color: barGood };
+}
+
 export function TempHistoryView({ config, samples, isLive, onBack, onClear }: TempHistoryViewProps) {
   const { theme } = config;
+  const [tab, setTab] = useState<HistoryTab>('temps');
   const [range, setRange] = useState<RangeKey>('180');
+
+  // Temperature series toggles
   const [showCpu, setShowCpu] = useState(true);
   const [showGpu, setShowGpu] = useState(true);
   const [showHotspot, setShowHotspot] = useState(true);
   const [showLoad, setShowLoad] = useState(false);
   const [showThresholds, setShowThresholds] = useState(true);
+
+  // FPS series toggles
+  const [showFps, setShowFps] = useState(true);
+  const [showLow1, setShowLow1] = useState(true);
+  const [showFrametime, setShowFrametime] = useState(true);
+  const [showHzLimit, setShowHzLimit] = useState(true);
+
   const [isPaused, setIsPaused] = useState(false);
   const [frozenSamples, setFrozenSamples] = useState<TempHistorySample[] | null>(null);
 
@@ -81,7 +100,7 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
     return filtered.length >= 2 ? filtered : activeSamples.slice(-Math.min(activeSamples.length, 30));
   }, [activeSamples, range]);
 
-  const stats = useMemo(() => {
+  const tempStats = useMemo(() => {
     const cpu = computeStats(visibleSamples.map((s) => s.cpuTempC));
     const gpu = computeStats(visibleSamples.map((s) => s.gpuTempC));
     const hotspot = computeStats(visibleSamples.map((s) => s.gpuHotspotC));
@@ -91,7 +110,29 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
     return { cpu, gpu, hotspot, delta, cpuHeadroom, gpuHeadroom };
   }, [visibleSamples, config.tempCritC]);
 
-  const recentPeaks = useMemo(() => {
+  const fpsStats = useMemo(() => {
+    const fpsArr = visibleSamples.map((s) => s.fps ?? 0);
+    const lowArr = visibleSamples.map((s) => s.fpsLow1 ?? 0);
+    const ftArr = visibleSamples.map((s) => s.frametimeMs ?? 0);
+    const nonZeroFps = fpsArr.filter((v) => v > 0);
+    const nonZeroFt = ftArr.filter((v) => v > 0);
+    const fps = computeStats(nonZeroFps.length ? nonZeroFps : [0]);
+    const low1 = computeStats(nonZeroFps.length ? lowArr.filter((v) => v > 0) : [0]);
+    const ft = computeStats(nonZeroFt.length ? nonZeroFt : [0]);
+    const currentFps = fpsArr.length ? fpsArr[fpsArr.length - 1] : 0;
+    const currentLow1 = lowArr.length ? lowArr[lowArr.length - 1] : 0;
+    const currentFt = ftArr.length ? ftArr[ftArr.length - 1] : 0;
+    const hzPct = config.monitorRefreshHz > 0 ? Math.min(100, (currentFps / config.monitorRefreshHz) * 100) : 0;
+    return {
+      fps: { ...fps, current: currentFps },
+      low1: { ...low1, current: currentLow1 },
+      ft: { ...ft, current: currentFt },
+      hzPct,
+      hasActiveFps: nonZeroFps.length > 0,
+    };
+  }, [visibleSamples, config.monitorRefreshHz]);
+
+  const recentTempPeaks = useMemo(() => {
     if (visibleSamples.length === 0) return [];
     const sorted = [...visibleSamples]
       .map((s) => {
@@ -110,7 +151,6 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
       })
       .sort((a, b) => b.tempC - a.tempC);
 
-    // Deduplicate entries within 3 seconds of a stronger peak
     const picked: typeof sorted = [];
     for (const item of sorted) {
       if (picked.length >= 6) break;
@@ -120,6 +160,29 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
     }
     return picked.sort((a, b) => b.ts - a.ts);
   }, [visibleSamples, config.tempWarnC]);
+
+  const recentFpsDrops = useMemo(() => {
+    const active = visibleSamples.filter((s) => (s.fps ?? 0) > 0);
+    if (active.length === 0) return [];
+    const sorted = [...active]
+      .map((s) => ({
+        ts: s.ts,
+        fps: s.fps ?? 0,
+        low1: s.fpsLow1 ?? 0,
+        frametimeMs: s.frametimeMs ?? 0,
+        gpuLoad: s.gpuLoad,
+      }))
+      .sort((a, b) => a.fps - b.fps);
+
+    const picked: typeof sorted = [];
+    for (const item of sorted) {
+      if (picked.length >= 6) break;
+      if (picked.every((p) => Math.abs(p.ts - item.ts) >= 3000)) {
+        picked.push(item);
+      }
+    }
+    return picked.sort((a, b) => b.ts - a.ts);
+  }, [visibleSamples]);
 
   const handleTogglePause = () => {
     if (!isPaused) {
@@ -139,14 +202,28 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
 
   const handleExportCsv = () => {
     if (visibleSamples.length === 0) return;
-    const header = 'timestamp,cpu_temp_c,gpu_temp_c,gpu_hotspot_c,cpu_load_pct,gpu_load_pct';
-    const body = visibleSamples.map((s) =>
-      `${new Date(s.ts).toISOString()},${s.cpuTempC.toFixed(1)},${s.gpuTempC.toFixed(1)},${s.gpuHotspotC.toFixed(1)},${s.cpuLoad.toFixed(1)},${s.gpuLoad.toFixed(1)}`
-    );
-    const csv = [header, ...body].join('\n');
     const now = new Date();
     const pad2 = (n: number) => String(n).padStart(2, '0');
-    const fname = `temperature_history_${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}.csv`;
+    const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}`;
+    let csv = '';
+    let fname = '';
+
+    if (tab === 'temps') {
+      const header = 'timestamp,cpu_temp_c,gpu_temp_c,gpu_hotspot_c,cpu_load_pct,gpu_load_pct';
+      const body = visibleSamples.map((s) =>
+        `${new Date(s.ts).toISOString()},${s.cpuTempC.toFixed(1)},${s.gpuTempC.toFixed(1)},${s.gpuHotspotC.toFixed(1)},${s.cpuLoad.toFixed(1)},${s.gpuLoad.toFixed(1)}`
+      );
+      csv = [header, ...body].join('\n');
+      fname = `temperatur_verlauf_${stamp}.csv`;
+    } else {
+      const header = 'timestamp,fps,fps_1pct_low,frametime_ms,gpu_load_pct';
+      const body = visibleSamples.map((s) =>
+        `${new Date(s.ts).toISOString()},${(s.fps ?? 0).toFixed(1)},${(s.fpsLow1 ?? 0).toFixed(1)},${(s.frametimeMs ?? 0).toFixed(2)},${s.gpuLoad.toFixed(1)}`
+      );
+      csv = [header, ...body].join('\n');
+      fname = `fps_frametime_verlauf_${stamp}.csv`;
+    }
+
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -156,7 +233,9 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
     URL.revokeObjectURL(url);
   };
 
-  // Initialize Highcharts instance
+  const showSecondaryAxis = tab === 'temps' ? showLoad : showFrametime;
+
+  // Initialize Highcharts instance per active tab/theme
   useEffect(() => {
     const el = chartContainerRef.current;
     if (!el) return;
@@ -165,7 +244,7 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
       chart: {
         type: 'areaspline',
         backgroundColor: 'transparent',
-        margin: [24, showLoad ? 52 : 20, 34, 48],
+        margin: [24, showSecondaryAxis ? 56 : 20, 34, 52],
         spacing: [0, 0, 0, 0],
         animation: false,
         style: { fontFamily: '"JetBrains Mono", ui-monospace, monospace' },
@@ -189,34 +268,62 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
           style: { color: theme.textMuted, fontSize: '11px' },
         },
       },
-      yAxis: [
-        {
-          min: 25,
-          max: 100,
-          tickInterval: 15,
-          title: { text: undefined },
-          gridLineWidth: 1,
-          gridLineDashStyle: 'Dash',
-          gridLineColor: hexToRgba(theme.textMuted, 0.14),
-          labels: {
-            format: '{value}°C',
-            style: { color: theme.textMuted, fontSize: '11px' },
-          },
-        },
-        {
-          min: 0,
-          max: 100,
-          tickInterval: 25,
-          opposite: true,
-          visible: showLoad,
-          title: { text: undefined },
-          gridLineWidth: 0,
-          labels: {
-            format: '{value}%',
-            style: { color: hexToRgba(theme.textMuted, 0.72), fontSize: '10px' },
-          },
-        },
-      ],
+      yAxis:
+        tab === 'temps'
+          ? [
+              {
+                min: 25,
+                max: 100,
+                tickInterval: 15,
+                title: { text: undefined },
+                gridLineWidth: 1,
+                gridLineDashStyle: 'Dash',
+                gridLineColor: hexToRgba(theme.textMuted, 0.14),
+                labels: {
+                  format: '{value}°C',
+                  style: { color: theme.textMuted, fontSize: '11px' },
+                },
+              },
+              {
+                min: 0,
+                max: 100,
+                tickInterval: 25,
+                opposite: true,
+                visible: showLoad,
+                title: { text: undefined },
+                gridLineWidth: 0,
+                labels: {
+                  format: '{value}%',
+                  style: { color: hexToRgba(theme.textMuted, 0.72), fontSize: '10px' },
+                },
+              },
+            ]
+          : [
+              {
+                min: 0,
+                max: Math.max(60, Math.ceil(config.monitorRefreshHz / 20) * 20),
+                title: { text: undefined },
+                gridLineWidth: 1,
+                gridLineDashStyle: 'Dash',
+                gridLineColor: hexToRgba(theme.textMuted, 0.14),
+                labels: {
+                  format: '{value} FPS',
+                  style: { color: theme.textMuted, fontSize: '10px' },
+                },
+              },
+              {
+                min: 0,
+                max: 40,
+                opposite: true,
+                visible: showFrametime,
+                title: { text: undefined },
+                gridLineWidth: 0,
+                labels: {
+                  format: '{value} ms',
+                  style: { color: hexToRgba(theme.textMuted, 0.78), fontSize: '10px' },
+                },
+              },
+            ],
       tooltip: {
         shared: true,
         backgroundColor: '#0b0f17',
@@ -236,73 +343,115 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
           states: { hover: { lineWidthPlus: 0.8 } },
         },
       },
-      series: [
-        {
-          id: 'cpu-temp',
-          type: 'areaspline',
-          name: 'CPU',
-          yAxis: 0,
-          lineWidth: 2.4,
-          color: theme.gaugeAccent,
-          fillColor: {
-            linearGradient: { x1: 0, y1: 0, x2: 0, y2: 1 },
-            stops: [
-              [0, hexToRgba(theme.gaugeAccent, 0.24)],
-              [1, hexToRgba(theme.gaugeAccent, 0.0)],
+      series:
+        tab === 'temps'
+          ? [
+              {
+                id: 'cpu-temp',
+                type: 'areaspline',
+                name: 'CPU',
+                yAxis: 0,
+                lineWidth: 2.4,
+                color: theme.gaugeAccent,
+                fillColor: {
+                  linearGradient: { x1: 0, y1: 0, x2: 0, y2: 1 },
+                  stops: [
+                    [0, hexToRgba(theme.gaugeAccent, 0.24)],
+                    [1, hexToRgba(theme.gaugeAccent, 0.0)],
+                  ],
+                },
+                data: [],
+                tooltip: { valueSuffix: ' °C' },
+              },
+              {
+                id: 'gpu-temp',
+                type: 'areaspline',
+                name: 'GPU',
+                yAxis: 0,
+                lineWidth: 2.4,
+                color: theme.fpsColor,
+                fillColor: {
+                  linearGradient: { x1: 0, y1: 0, x2: 0, y2: 1 },
+                  stops: [
+                    [0, hexToRgba(theme.fpsColor, 0.18)],
+                    [1, hexToRgba(theme.fpsColor, 0.0)],
+                  ],
+                },
+                data: [],
+                tooltip: { valueSuffix: ' °C' },
+              },
+              {
+                id: 'gpu-hotspot',
+                type: 'spline',
+                name: 'Hotspot',
+                yAxis: 0,
+                lineWidth: 1.6,
+                dashStyle: 'ShortDash',
+                color: theme.barWarn,
+                data: [],
+                tooltip: { valueSuffix: ' °C' },
+              },
+              {
+                id: 'cpu-load',
+                type: 'spline',
+                name: 'CPU-Last',
+                yAxis: 1,
+                lineWidth: 1.1,
+                color: hexToRgba(theme.gaugeAccent, 0.42),
+                data: [],
+                tooltip: { valueSuffix: ' %' },
+              },
+              {
+                id: 'gpu-load',
+                type: 'spline',
+                name: 'GPU-Last',
+                yAxis: 1,
+                lineWidth: 1.1,
+                color: hexToRgba(theme.fpsColor, 0.36),
+                data: [],
+                tooltip: { valueSuffix: ' %' },
+              },
+            ]
+          : [
+              {
+                id: 'fps-val',
+                type: 'areaspline',
+                name: 'FPS',
+                yAxis: 0,
+                lineWidth: 2.4,
+                color: theme.fpsColor,
+                fillColor: {
+                  linearGradient: { x1: 0, y1: 0, x2: 0, y2: 1 },
+                  stops: [
+                    [0, hexToRgba(theme.fpsColor, 0.24)],
+                    [1, hexToRgba(theme.fpsColor, 0.0)],
+                  ],
+                },
+                data: [],
+                tooltip: { valueSuffix: ' FPS' },
+              },
+              {
+                id: 'fps-low1',
+                type: 'spline',
+                name: '1%-Low',
+                yAxis: 0,
+                lineWidth: 1.7,
+                dashStyle: 'ShortDash',
+                color: theme.barWarn,
+                data: [],
+                tooltip: { valueSuffix: ' FPS' },
+              },
+              {
+                id: 'frametime-ms',
+                type: 'spline',
+                name: 'Frametime',
+                yAxis: 1,
+                lineWidth: 1.35,
+                color: hexToRgba(theme.gaugeAccent, 0.78),
+                data: [],
+                tooltip: { valueSuffix: ' ms' },
+              },
             ],
-          },
-          data: [],
-          tooltip: { valueSuffix: ' °C' },
-        },
-        {
-          id: 'gpu-temp',
-          type: 'areaspline',
-          name: 'GPU',
-          yAxis: 0,
-          lineWidth: 2.4,
-          color: theme.fpsColor,
-          fillColor: {
-            linearGradient: { x1: 0, y1: 0, x2: 0, y2: 1 },
-            stops: [
-              [0, hexToRgba(theme.fpsColor, 0.18)],
-              [1, hexToRgba(theme.fpsColor, 0.0)],
-            ],
-          },
-          data: [],
-          tooltip: { valueSuffix: ' °C' },
-        },
-        {
-          id: 'gpu-hotspot',
-          type: 'spline',
-          name: 'Hotspot',
-          yAxis: 0,
-          lineWidth: 1.6,
-          dashStyle: 'ShortDash',
-          color: theme.barWarn,
-          data: [],
-          tooltip: { valueSuffix: ' °C' },
-        },
-        {
-          id: 'cpu-load',
-          type: 'spline',
-          name: 'CPU-Last',
-          yAxis: 1,
-          lineWidth: 1.1,
-          color: hexToRgba(theme.gaugeAccent, 0.42),
-          data: [],
-          tooltip: { valueSuffix: ' %' },
-        },
-        {
-          id: 'gpu-load',
-          type: 'spline',
-          name: 'GPU-Last',
-          yAxis: 1,
-          lineWidth: 1.1,
-          color: hexToRgba(theme.fpsColor, 0.36),
-          data: [],
-          tooltip: { valueSuffix: ' %' },
-        },
-      ],
     });
 
     chartRef.current = chart;
@@ -316,108 +465,169 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
       chart.destroy();
       chartRef.current = null;
     };
-  }, [theme.gaugeAccent, theme.fpsColor, theme.barWarn, theme.cardBorder, theme.textPrimary, theme.textMuted, showLoad]);
+  }, [tab, theme.gaugeAccent, theme.fpsColor, theme.barWarn, theme.cardBorder, theme.textPrimary, theme.textMuted, showSecondaryAxis, showLoad, showFrametime, config.monitorRefreshHz]);
 
   // Update series data, visibility & thresholds without recreating the chart
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
 
-    const allTemps: number[] = [];
-    if (showCpu) for (const s of visibleSamples) allTemps.push(s.cpuTempC);
-    if (showGpu) for (const s of visibleSamples) allTemps.push(s.gpuTempC);
-    if (showHotspot) for (const s of visibleSamples) allTemps.push(s.gpuHotspotC);
-    if (showThresholds) {
-      allTemps.push(config.tempWarnC, config.tempCritC);
-    }
+    if (tab === 'temps') {
+      const allTemps: number[] = [];
+      if (showCpu) for (const s of visibleSamples) allTemps.push(s.cpuTempC);
+      if (showGpu) for (const s of visibleSamples) allTemps.push(s.gpuTempC);
+      if (showHotspot) for (const s of visibleSamples) allTemps.push(s.gpuHotspotC);
+      if (showThresholds) {
+        allTemps.push(config.tempWarnC, config.tempCritC);
+      }
 
-    const minTemp = allTemps.length ? Math.max(15, Math.floor((Math.min(...allTemps) - 6) / 5) * 5) : 25;
-    const maxTemp = allTemps.length ? Math.min(115, Math.ceil((Math.max(...allTemps) + 6) / 5) * 5) : 100;
+      const minTemp = allTemps.length ? Math.max(15, Math.floor((Math.min(...allTemps) - 6) / 5) * 5) : 25;
+      const maxTemp = allTemps.length ? Math.min(115, Math.ceil((Math.max(...allTemps) + 6) / 5) * 5) : 100;
 
-    const yAxis = chart.yAxis[0];
-    if (yAxis) {
-      const plotLines: Highcharts.YAxisPlotLinesOptions[] = showThresholds
-        ? [
-            {
-              id: 'warn-line',
-              value: config.tempWarnC,
-              color: hexToRgba(theme.barWarn, 0.65),
-              dashStyle: 'Dash',
-              width: 1,
-              zIndex: 3,
-              label: {
-                text: `Warnung ${config.tempWarnC}°C`,
-                align: 'left',
-                x: 8,
-                y: -5,
-                style: { color: theme.barWarn, fontSize: '10px', fontWeight: '600' },
+      const yAxis = chart.yAxis[0];
+      if (yAxis) {
+        const plotLines: Highcharts.YAxisPlotLinesOptions[] = showThresholds
+          ? [
+              {
+                id: 'warn-line',
+                value: config.tempWarnC,
+                color: hexToRgba(theme.barWarn, 0.65),
+                dashStyle: 'Dash',
+                width: 1,
+                zIndex: 3,
+                label: {
+                  text: `Warnung ${config.tempWarnC}°C`,
+                  align: 'left',
+                  x: 8,
+                  y: -5,
+                  style: { color: theme.barWarn, fontSize: '10px', fontWeight: '600' },
+                },
               },
-            },
-            {
-              id: 'crit-line',
-              value: config.tempCritC,
-              color: hexToRgba(theme.barCrit, 0.72),
-              dashStyle: 'Dash',
-              width: 1,
-              zIndex: 3,
-              label: {
-                text: `Kritisch ${config.tempCritC}°C`,
-                align: 'left',
-                x: 8,
-                y: -5,
-                style: { color: theme.barCrit, fontSize: '10px', fontWeight: '600' },
+              {
+                id: 'crit-line',
+                value: config.tempCritC,
+                color: hexToRgba(theme.barCrit, 0.72),
+                dashStyle: 'Dash',
+                width: 1,
+                zIndex: 3,
+                label: {
+                  text: `Kritisch ${config.tempCritC}°C`,
+                  align: 'left',
+                  x: 8,
+                  y: -5,
+                  style: { color: theme.barCrit, fontSize: '10px', fontWeight: '600' },
+                },
               },
-            },
-          ]
-        : [];
+            ]
+          : [];
 
-      yAxis.update(
-        {
-          min: minTemp,
-          max: Math.max(minTemp + 20, maxTemp),
-          plotLines,
-        },
-        false
-      );
+        yAxis.update(
+          {
+            min: minTemp,
+            max: Math.max(minTemp + 20, maxTemp),
+            plotLines,
+          },
+          false
+        );
+      }
+
+      const cpuSeries = chart.get('cpu-temp') as Highcharts.Series | undefined;
+      const gpuSeries = chart.get('gpu-temp') as Highcharts.Series | undefined;
+      const hsSeries = chart.get('gpu-hotspot') as Highcharts.Series | undefined;
+      const cpuLoadSeries = chart.get('cpu-load') as Highcharts.Series | undefined;
+      const gpuLoadSeries = chart.get('gpu-load') as Highcharts.Series | undefined;
+
+      cpuSeries?.setData(visibleSamples.map((s) => [s.ts, Number(s.cpuTempC.toFixed(1))]), false, false, false);
+      gpuSeries?.setData(visibleSamples.map((s) => [s.ts, Number(s.gpuTempC.toFixed(1))]), false, false, false);
+      hsSeries?.setData(visibleSamples.map((s) => [s.ts, Number(s.gpuHotspotC.toFixed(1))]), false, false, false);
+      cpuLoadSeries?.setData(visibleSamples.map((s) => [s.ts, Number(s.cpuLoad.toFixed(1))]), false, false, false);
+      gpuLoadSeries?.setData(visibleSamples.map((s) => [s.ts, Number(s.gpuLoad.toFixed(1))]), false, false, false);
+
+      cpuSeries?.setVisible(showCpu, false);
+      gpuSeries?.setVisible(showGpu, false);
+      hsSeries?.setVisible(showHotspot, false);
+      cpuLoadSeries?.setVisible(showLoad, false);
+      gpuLoadSeries?.setVisible(showLoad, false);
+    } else {
+      const fpsVals: number[] = [];
+      if (showFps) for (const s of visibleSamples) fpsVals.push(s.fps ?? 0);
+      if (showLow1) for (const s of visibleSamples) fpsVals.push(s.fpsLow1 ?? 0);
+      if (showHzLimit) fpsVals.push(config.monitorRefreshHz);
+      const maxFps = Math.max(60, Math.ceil((fpsVals.length ? Math.max(...fpsVals) + 12 : config.monitorRefreshHz) / 20) * 20);
+
+      const ftVals = visibleSamples.map((s) => s.frametimeMs ?? 0).filter((v) => v > 0);
+      const maxFt = Math.max(20, Math.ceil((ftVals.length ? Math.max(...ftVals) + 4 : 33) / 10) * 10);
+
+      const yAxisFps = chart.yAxis[0];
+      if (yAxisFps) {
+        const plotLines: Highcharts.YAxisPlotLinesOptions[] = showHzLimit
+          ? [
+              {
+                id: 'hz-limit',
+                value: config.monitorRefreshHz,
+                color: hexToRgba(theme.barGood, 0.6),
+                dashStyle: 'Dash',
+                width: 1,
+                zIndex: 3,
+                label: {
+                  text: `Ziel ${config.monitorRefreshHz} Hz`,
+                  align: 'left',
+                  x: 8,
+                  y: -5,
+                  style: { color: theme.barGood, fontSize: '10px', fontWeight: '600' },
+                },
+              },
+            ]
+          : [];
+        yAxisFps.update({ min: 0, max: maxFps, plotLines }, false);
+      }
+
+      const yAxisFt = chart.yAxis[1];
+      if (yAxisFt) {
+        yAxisFt.update({ min: 0, max: maxFt }, false);
+      }
+
+      const fpsSeries = chart.get('fps-val') as Highcharts.Series | undefined;
+      const lowSeries = chart.get('fps-low1') as Highcharts.Series | undefined;
+      const ftSeries = chart.get('frametime-ms') as Highcharts.Series | undefined;
+
+      fpsSeries?.setData(visibleSamples.map((s) => [s.ts, Number((s.fps ?? 0).toFixed(1))]), false, false, false);
+      lowSeries?.setData(visibleSamples.map((s) => [s.ts, Number((s.fpsLow1 ?? 0).toFixed(1))]), false, false, false);
+      ftSeries?.setData(visibleSamples.map((s) => [s.ts, Number((s.frametimeMs ?? 0).toFixed(2))]), false, false, false);
+
+      fpsSeries?.setVisible(showFps, false);
+      lowSeries?.setVisible(showLow1, false);
+      ftSeries?.setVisible(showFrametime, false);
     }
-
-    const cpuSeries = chart.get('cpu-temp') as Highcharts.Series | undefined;
-    const gpuSeries = chart.get('gpu-temp') as Highcharts.Series | undefined;
-    const hsSeries = chart.get('gpu-hotspot') as Highcharts.Series | undefined;
-    const cpuLoadSeries = chart.get('cpu-load') as Highcharts.Series | undefined;
-    const gpuLoadSeries = chart.get('gpu-load') as Highcharts.Series | undefined;
-
-    cpuSeries?.setData(visibleSamples.map((s) => [s.ts, Number(s.cpuTempC.toFixed(1))]), false, false, false);
-    gpuSeries?.setData(visibleSamples.map((s) => [s.ts, Number(s.gpuTempC.toFixed(1))]), false, false, false);
-    hsSeries?.setData(visibleSamples.map((s) => [s.ts, Number(s.gpuHotspotC.toFixed(1))]), false, false, false);
-    cpuLoadSeries?.setData(visibleSamples.map((s) => [s.ts, Number(s.cpuLoad.toFixed(1))]), false, false, false);
-    gpuLoadSeries?.setData(visibleSamples.map((s) => [s.ts, Number(s.gpuLoad.toFixed(1))]), false, false, false);
-
-    cpuSeries?.setVisible(showCpu, false);
-    gpuSeries?.setVisible(showGpu, false);
-    hsSeries?.setVisible(showHotspot, false);
-    cpuLoadSeries?.setVisible(showLoad, false);
-    gpuLoadSeries?.setVisible(showLoad, false);
 
     chart.redraw(false);
   }, [
+    tab,
     visibleSamples,
     showCpu,
     showGpu,
     showHotspot,
     showLoad,
     showThresholds,
+    showFps,
+    showLow1,
+    showFrametime,
+    showHzLimit,
     config.tempWarnC,
     config.tempCritC,
+    config.monitorRefreshHz,
+    theme.barGood,
     theme.barWarn,
     theme.barCrit,
   ]);
 
-  const cpuStatus = getTempStatus(stats.cpu.current, config.tempWarnC, config.tempCritC, theme.barGood, theme.barWarn, theme.barCrit);
-  const gpuStatus = getTempStatus(stats.gpu.current, config.tempWarnC, config.tempCritC, theme.barGood, theme.barWarn, theme.barCrit);
+  const cpuStatus = getTempStatus(tempStats.cpu.current, config.tempWarnC, config.tempCritC, theme.barGood, theme.barWarn, theme.barCrit);
+  const gpuStatus = getTempStatus(tempStats.gpu.current, config.tempWarnC, config.tempCritC, theme.barGood, theme.barWarn, theme.barCrit);
+  const fpsStatus = getFpsStatus(fpsStats.fps.current, fpsStats.low1.current, theme.barGood, theme.barWarn, theme.barCrit);
 
   const panelOpacity = Math.max(0.2, Math.min(1, (config.windowOpacity ?? 100) / 100));
   const bgAlpha = Math.max(0, Math.min(1, (config.bgOpacity ?? 100) / 100));
+  const useBlur = config.bgBlur !== false;
   const showCheckerboard = panelOpacity < 0.999 || bgAlpha < 0.999;
 
   return (
@@ -442,43 +652,62 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
           borderColor: theme.cardBorder,
           color: theme.textPrimary,
           opacity: panelOpacity,
+          backdropFilter: useBlur && bgAlpha < 0.999 && bgAlpha > 0.05 ? 'blur(16px)' : undefined,
         }}
       >
         {/* Header & Controls */}
         <div
-          className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 border-b shrink-0"
+          className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 border-b shrink-0"
           style={{
             backgroundColor: hexToRgba(theme.cardBg, bgAlpha),
             borderColor: theme.cardBorder,
           }}
         >
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={onBack}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 hover:bg-white/5"
-            style={{ borderColor: theme.cardBorder, color: theme.textPrimary }}
-          >
-            <ArrowLeft size={13} />
-            Live-Panel
-          </button>
-          <div className="min-w-0">
-            <h2
-              className="text-base font-semibold leading-tight truncate"
-              style={{ fontFamily: '"Outfit", system-ui, sans-serif', color: theme.textPrimary }}
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 hover:bg-white/5"
+              style={{ borderColor: theme.cardBorder, color: theme.textPrimary }}
             >
-              Temperaturverlauf
-            </h2>
-            <div className="text-[11px] flex items-center gap-1.5 truncate" style={{ color: theme.textMuted }}>
-              <span>{config.cpuName}</span>
-              <span aria-hidden="true">·</span>
-              <span>{config.gpuName}</span>
-              <span aria-hidden="true">·</span>
+              <ArrowLeft size={13} />
+              Live-Panel
+            </button>
+
+            <div
+              className="flex items-center gap-0.5 p-0.5 rounded-md border shrink-0"
+              style={{ backgroundColor: hexToRgba(theme.background, Math.max(0.45, bgAlpha)), borderColor: theme.cardBorder }}
+            >
+              {(
+                [
+                  { id: 'temps', label: 'Temperaturen' },
+                  { id: 'fps', label: 'FPS & Frametime' },
+                ] as { id: HistoryTab; label: string }[]
+              ).map((item) => {
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className="px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0"
+                    style={{
+                      backgroundColor: active ? hexToRgba(theme.gaugeAccent, 0.2) : 'transparent',
+                      color: active ? theme.textPrimary : theme.textMuted,
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="hidden xl:flex items-center gap-1.5 text-[11px] truncate" style={{ color: theme.textMuted }}>
               <span className="font-mono tabular-nums">{visibleSamples.length} Messpunkte</span>
               {!isLive && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>Statisches Profil</span>
+                  <span>Statisch</span>
                 </>
               )}
               {isPaused && (
@@ -489,291 +718,434 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
               )}
             </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {/* Range segmented control */}
-          <div
-            className="flex items-center gap-0.5 p-0.5 rounded-md border"
-            style={{ backgroundColor: theme.background, borderColor: theme.cardBorder }}
-          >
-            {(
-              [
-                { id: '60', label: '1 Min' },
-                { id: '180', label: '3 Min' },
-                { id: '300', label: '5 Min' },
-                { id: 'all', label: 'Alle' },
-              ] as { id: RangeKey; label: string }[]
-            ).map((opt) => {
-              const active = range === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setRange(opt.id)}
-                  className="px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0"
-                  style={{
-                    backgroundColor: active ? hexToRgba(theme.gaugeAccent, 0.18) : 'transparent',
-                    color: active ? theme.textPrimary : theme.textMuted,
-                  }}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Range segmented control */}
+            <div
+              className="flex items-center gap-0.5 p-0.5 rounded-md border"
+              style={{ backgroundColor: hexToRgba(theme.background, Math.max(0.45, bgAlpha)), borderColor: theme.cardBorder }}
+            >
+              {(
+                [
+                  { id: '60', label: '1 Min' },
+                  { id: '180', label: '3 Min' },
+                  { id: '300', label: '5 Min' },
+                  { id: 'all', label: 'Alle' },
+                ] as { id: RangeKey; label: string }[]
+              ).map((opt) => {
+                const active = range === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setRange(opt.id)}
+                    className="px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0"
+                    style={{
+                      backgroundColor: active ? hexToRgba(theme.gaugeAccent, 0.18) : 'transparent',
+                      color: active ? theme.textPrimary : theme.textMuted,
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
 
-          <button
-            type="button"
-            onClick={handleTogglePause}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 hover:bg-white/5"
-            style={{
-              borderColor: isPaused ? hexToRgba(theme.barWarn, 0.55) : theme.cardBorder,
-              color: isPaused ? theme.barWarn : theme.textPrimary,
-            }}
-          >
-            {isPaused ? <Play size={12} /> : <Pause size={12} />}
-            {isPaused ? 'Fortsetzen' : 'Pause'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={visibleSamples.length === 0}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 hover:bg-white/5 disabled:opacity-40"
-            style={{ borderColor: theme.cardBorder, color: theme.textPrimary }}
-          >
-            <Download size={12} />
-            CSV
-          </button>
-
-          <button
-            type="button"
-            onClick={handleClear}
-            disabled={samples.length === 0}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 hover:bg-white/5 disabled:opacity-40"
-            style={{ borderColor: theme.cardBorder, color: theme.textMuted }}
-            title="Verlauf leeren"
-          >
-            <Trash2 size={12} />
-            Leeren
-          </button>
-        </div>
-      </div>
-
-      {/* KPI Summary Strip (flat single-elevation hairline dividers, zero pill clutter) */}
-      <div
-        className="grid grid-cols-2 lg:grid-cols-4 border-b shrink-0"
-        style={{ borderColor: theme.cardBorder }}
-      >
-        <div className="px-5 py-3 border-r border-b lg:border-b-0" style={{ borderColor: theme.cardBorder }}>
-          <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block w-2.5 h-0.5 rounded-full" style={{ backgroundColor: theme.gaugeAccent }} />
-              CPU-Temperatur
-            </span>
-            <span className="font-medium" style={{ color: cpuStatus.color }}>
-              {visibleSamples.length > 0 ? cpuStatus.label : '—'}
-            </span>
-          </div>
-          <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
-            <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
-              {visibleSamples.length > 0 ? `${stats.cpu.current.toFixed(1)}°C` : '—'}
-            </span>
-            {visibleSamples.length > 0 && (
-              <span className="text-[11px]" style={{ color: theme.textMuted }}>
-                {Math.round(stats.cpu.min)} / Ø {Math.round(stats.cpu.avg)} / {Math.round(stats.cpu.max)}°C
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="px-5 py-3 lg:border-r border-b lg:border-b-0" style={{ borderColor: theme.cardBorder }}>
-          <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block w-2.5 h-0.5 rounded-full" style={{ backgroundColor: theme.fpsColor }} />
-              GPU-Temperatur
-            </span>
-            <span className="font-medium" style={{ color: gpuStatus.color }}>
-              {visibleSamples.length > 0 ? gpuStatus.label : '—'}
-            </span>
-          </div>
-          <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
-            <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
-              {visibleSamples.length > 0 ? `${stats.gpu.current.toFixed(1)}°C` : '—'}
-            </span>
-            {visibleSamples.length > 0 && (
-              <span className="text-[11px]" style={{ color: theme.textMuted }}>
-                {Math.round(stats.gpu.min)} / Ø {Math.round(stats.gpu.avg)} / {Math.round(stats.gpu.max)}°C
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="px-5 py-3 border-r" style={{ borderColor: theme.cardBorder }}>
-          <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block w-2.5 h-0 border-t border-dashed" style={{ borderColor: theme.barWarn }} />
-              GPU-Hotspot
-            </span>
-            <span className="font-mono tabular-nums">
-              {visibleSamples.length > 0 ? `Delta +${stats.delta.toFixed(0)}°C` : '—'}
-            </span>
-          </div>
-          <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
-            <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
-              {visibleSamples.length > 0 ? `${stats.hotspot.current.toFixed(1)}°C` : '—'}
-            </span>
-            {visibleSamples.length > 0 && (
-              <span className="text-[11px]" style={{ color: theme.textMuted }}>
-                Peak {Math.round(stats.hotspot.max)}°C
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="px-5 py-3">
-          <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
-            <span>Reserve bis {config.tempCritC}°C</span>
-            <span className="font-mono tabular-nums">Warn. {config.tempWarnC}°C</span>
-          </div>
-          <div className="mt-1 flex items-baseline gap-4 font-mono tabular-nums">
-            <span className="text-2xl font-semibold" style={{ color: stats.cpuHeadroom <= 5 || stats.gpuHeadroom <= 5 ? theme.barCrit : theme.textPrimary }}>
-              {visibleSamples.length > 0 ? `+${Math.round(Math.min(stats.cpuHeadroom, stats.gpuHeadroom))}°C` : '—'}
-            </span>
-            {visibleSamples.length > 0 && (
-              <span className="text-[11px]" style={{ color: theme.textMuted }}>
-                CPU {stats.cpuHeadroom >= 0 ? '+' : ''}{Math.round(stats.cpuHeadroom)} · GPU {stats.gpuHeadroom >= 0 ? '+' : ''}{Math.round(stats.gpuHeadroom)}
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Series Filter Row */}
-      <div
-        className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b shrink-0"
-        style={{ borderColor: theme.cardBorder }}
-      >
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
-            { label: 'CPU', active: showCpu, color: theme.gaugeAccent, toggle: () => setShowCpu((v) => !v) },
-            { label: 'GPU', active: showGpu, color: theme.fpsColor, toggle: () => setShowGpu((v) => !v) },
-            { label: 'Hotspot', active: showHotspot, color: theme.barWarn, toggle: () => setShowHotspot((v) => !v) },
-            { label: 'Last %', active: showLoad, color: theme.textMuted, toggle: () => setShowLoad((v) => !v) },
-            { label: 'Limits', active: showThresholds, color: theme.barCrit, toggle: () => setShowThresholds((v) => !v) },
-          ].map((item) => (
             <button
-              key={item.label}
               type="button"
-              onClick={item.toggle}
-              className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0"
+              onClick={handleTogglePause}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 hover:bg-white/5"
               style={{
-                backgroundColor: item.active ? hexToRgba(item.color, 0.14) : 'transparent',
-                borderColor: item.active ? hexToRgba(item.color, 0.48) : theme.cardBorder,
-                color: item.active ? theme.textPrimary : theme.textMuted,
+                borderColor: isPaused ? hexToRgba(theme.barWarn, 0.55) : theme.cardBorder,
+                color: isPaused ? theme.barWarn : theme.textPrimary,
               }}
             >
-              <span
-                className="inline-block w-2 h-2 rounded-sm"
-                style={{ backgroundColor: item.active ? item.color : hexToRgba(theme.textMuted, 0.35) }}
-              />
-              {item.label}
+              {isPaused ? <Play size={12} /> : <Pause size={12} />}
+              {isPaused ? 'Fortsetzen' : 'Pause'}
             </button>
-          ))}
-        </div>
 
-        <span className="text-[11px] font-mono tabular-nums whitespace-nowrap" style={{ color: theme.textMuted }}>
-          Intervall {config.refreshMs} ms · Fenster {range === 'all' ? 'Gesamt' : `${Number(range) / 60} Min`}
-        </span>
-      </div>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={visibleSamples.length === 0}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 hover:bg-white/5 disabled:opacity-40"
+              style={{ borderColor: theme.cardBorder, color: theme.textPrimary }}
+            >
+              <Download size={12} />
+              CSV
+            </button>
 
-      {/* Main Chart Viewport + Peak Table */}
-      <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
-        <div className="relative flex-1 min-h-[260px] px-2 pt-2">
-          <div
-            ref={chartContainerRef}
-            className={`w-full h-full min-h-[250px] ${visibleSamples.length === 0 ? 'invisible pointer-events-none' : ''}`}
-          />
-          {visibleSamples.length === 0 && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center px-6">
-              <div className="text-sm font-medium" style={{ color: theme.textPrimary }}>
-                Keine Temperaturdaten im aktuellen Zeitraum
-              </div>
-              <div className="text-xs" style={{ color: theme.textMuted }}>
-                {isLive
-                  ? 'Neue Messpunkte werden automatisch aufgezeichnet, sobald der Live-Modus läuft.'
-                  : 'Wechsle im Seitenpanel auf „Live“, um fortlaufend Daten aufzuzeichnen.'}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Recent Peaks Table */}
-        <div className="border-t shrink-0" style={{ borderColor: theme.cardBorder }}>
-          <div
-            className="px-5 py-2 flex items-center justify-between text-xs font-medium border-b"
-            style={{ backgroundColor: hexToRgba(theme.cardBg, bgAlpha), borderColor: theme.cardBorder, color: theme.textMuted }}
-          >
-            <span>Höchstwerte im Zeitfenster</span>
-            <span className="font-mono tabular-nums">{recentPeaks.length} Einträge</span>
+            <button
+              type="button"
+              onClick={handleClear}
+              disabled={samples.length === 0}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 hover:bg-white/5 disabled:opacity-40"
+              style={{ borderColor: theme.cardBorder, color: theme.textMuted }}
+              title="Verlauf leeren"
+            >
+              <Trash2 size={12} />
+              Leeren
+            </button>
           </div>
-          {recentPeaks.length === 0 ? (
-            <div className="px-5 py-4 text-xs" style={{ color: theme.textMuted }}>
-              Noch keine Spitzenwerte vorhanden.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr
-                    className="border-b text-left"
-                    style={{ borderColor: theme.cardBorder, color: theme.textMuted }}
-                  >
-                    <th className="py-2 px-5 font-medium">Zeit</th>
-                    <th className="py-2 px-3 font-medium">Sensor</th>
-                    <th className="py-2 px-3 font-medium text-right">Temperatur</th>
-                    <th className="py-2 px-3 font-medium text-right">Hotspot</th>
-                    <th className="py-2 px-3 font-medium text-right">Last</th>
-                    <th className="py-2 px-5 font-medium text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {recentPeaks.map((row, idx) => {
-                    const st = getTempStatus(row.tempC, config.tempWarnC, config.tempCritC, theme.barGood, theme.barWarn, theme.barCrit);
-                    return (
-                      <tr
-                        key={`${row.ts}-${idx}`}
-                        className="h-9 border-b last:border-b-0 hover:bg-white/[0.03] transition-colors font-mono tabular-nums"
-                        style={{ borderColor: hexToRgba(theme.cardBorder, 0.7) }}
-                      >
-                        <td className="px-5 whitespace-nowrap" style={{ color: theme.textMuted }}>
-                          {formatClockTime(row.ts)}
-                        </td>
-                        <td className="px-3 font-sans font-medium" style={{ color: theme.textPrimary }}>
-                          {row.source}
-                        </td>
-                        <td className="px-3 text-right font-semibold" style={{ color: theme.textPrimary }}>
-                          {row.tempC.toFixed(1)}°C
-                        </td>
-                        <td className="px-3 text-right" style={{ color: theme.textMuted }}>
-                          {row.hotspotC !== null ? `${row.hotspotC.toFixed(1)}°C` : '—'}
-                        </td>
-                        <td className="px-3 text-right" style={{ color: theme.textMuted }}>
-                          {Math.round(row.load)}%
-                        </td>
-                        <td className="px-5 text-right font-sans font-medium" style={{ color: st.color }}>
-                          {st.label}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
         </div>
-      </div>
+
+        {/* KPI Summary Strip */}
+        {tab === 'temps' ? (
+          <div className="grid grid-cols-2 lg:grid-cols-4 border-b shrink-0" style={{ borderColor: theme.cardBorder }}>
+            <div className="px-5 py-3 border-r border-b lg:border-b-0" style={{ borderColor: theme.cardBorder }}>
+              <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-2.5 h-0.5 rounded-full" style={{ backgroundColor: theme.gaugeAccent }} />
+                  CPU-Temperatur
+                </span>
+                <span className="font-medium" style={{ color: cpuStatus.color }}>
+                  {visibleSamples.length > 0 ? cpuStatus.label : '—'}
+                </span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
+                <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
+                  {visibleSamples.length > 0 ? `${tempStats.cpu.current.toFixed(1)}°C` : '—'}
+                </span>
+                {visibleSamples.length > 0 && (
+                  <span className="text-[11px]" style={{ color: theme.textMuted }}>
+                    {Math.round(tempStats.cpu.min)} / Ø {Math.round(tempStats.cpu.avg)} / {Math.round(tempStats.cpu.max)}°C
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 lg:border-r border-b lg:border-b-0" style={{ borderColor: theme.cardBorder }}>
+              <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-2.5 h-0.5 rounded-full" style={{ backgroundColor: theme.fpsColor }} />
+                  GPU-Temperatur
+                </span>
+                <span className="font-medium" style={{ color: gpuStatus.color }}>
+                  {visibleSamples.length > 0 ? gpuStatus.label : '—'}
+                </span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
+                <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
+                  {visibleSamples.length > 0 ? `${tempStats.gpu.current.toFixed(1)}°C` : '—'}
+                </span>
+                {visibleSamples.length > 0 && (
+                  <span className="text-[11px]" style={{ color: theme.textMuted }}>
+                    {Math.round(tempStats.gpu.min)} / Ø {Math.round(tempStats.gpu.avg)} / {Math.round(tempStats.gpu.max)}°C
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-r" style={{ borderColor: theme.cardBorder }}>
+              <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-2.5 h-0 border-t border-dashed" style={{ borderColor: theme.barWarn }} />
+                  GPU-Hotspot
+                </span>
+                <span className="font-mono tabular-nums">
+                  {visibleSamples.length > 0 ? `Delta +${tempStats.delta.toFixed(0)}°C` : '—'}
+                </span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
+                <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
+                  {visibleSamples.length > 0 ? `${tempStats.hotspot.current.toFixed(1)}°C` : '—'}
+                </span>
+                {visibleSamples.length > 0 && (
+                  <span className="text-[11px]" style={{ color: theme.textMuted }}>
+                    Peak {Math.round(tempStats.hotspot.max)}°C
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3">
+              <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
+                <span>Reserve bis {config.tempCritC}°C</span>
+                <span className="font-mono tabular-nums">Warn. {config.tempWarnC}°C</span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-4 font-mono tabular-nums">
+                <span className="text-2xl font-semibold" style={{ color: tempStats.cpuHeadroom <= 5 || tempStats.gpuHeadroom <= 5 ? theme.barCrit : theme.textPrimary }}>
+                  {visibleSamples.length > 0 ? `+${Math.round(Math.min(tempStats.cpuHeadroom, tempStats.gpuHeadroom))}°C` : '—'}
+                </span>
+                {visibleSamples.length > 0 && (
+                  <span className="text-[11px]" style={{ color: theme.textMuted }}>
+                    CPU {tempStats.cpuHeadroom >= 0 ? '+' : ''}{Math.round(tempStats.cpuHeadroom)} · GPU {tempStats.gpuHeadroom >= 0 ? '+' : ''}{Math.round(tempStats.gpuHeadroom)}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 lg:grid-cols-4 border-b shrink-0" style={{ borderColor: theme.cardBorder }}>
+            <div className="px-5 py-3 border-r border-b lg:border-b-0" style={{ borderColor: theme.cardBorder }}>
+              <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-2.5 h-0.5 rounded-full" style={{ backgroundColor: theme.fpsColor }} />
+                  Aktuelle FPS
+                </span>
+                <span className="font-medium" style={{ color: fpsStatus.color }}>
+                  {visibleSamples.length > 0 ? fpsStatus.label : '—'}
+                </span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
+                <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
+                  {visibleSamples.length > 0 ? `${Math.round(fpsStats.fps.current)}` : '—'}
+                </span>
+                {fpsStats.hasActiveFps && (
+                  <span className="text-[11px]" style={{ color: theme.textMuted }}>
+                    {Math.round(fpsStats.fps.min)} / Ø {Math.round(fpsStats.fps.avg)} / {Math.round(fpsStats.fps.max)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 lg:border-r border-b lg:border-b-0" style={{ borderColor: theme.cardBorder }}>
+              <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-2.5 h-0 border-t border-dashed" style={{ borderColor: theme.barWarn }} />
+                  1%-Low
+                </span>
+                <span className="font-mono tabular-nums">
+                  {fpsStats.hasActiveFps && fpsStats.fps.current > 0
+                    ? `Delta -${Math.max(0, Math.round(fpsStats.fps.current - fpsStats.low1.current))}`
+                    : '—'}
+                </span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
+                <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
+                  {visibleSamples.length > 0 && fpsStats.hasActiveFps ? `${Math.round(fpsStats.low1.current)}` : '—'}
+                </span>
+                {fpsStats.hasActiveFps && (
+                  <span className="text-[11px]" style={{ color: theme.textMuted }}>
+                    Min {Math.round(fpsStats.low1.min)} FPS
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-r" style={{ borderColor: theme.cardBorder }}>
+              <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-2.5 h-0.5 rounded-full" style={{ backgroundColor: theme.gaugeAccent }} />
+                  Frametime
+                </span>
+                <span className="font-mono tabular-nums">ms</span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
+                <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
+                  {visibleSamples.length > 0 && fpsStats.ft.current > 0 ? `${fpsStats.ft.current.toFixed(1)}` : '—'}
+                </span>
+                {fpsStats.ft.max > 0 && (
+                  <span className="text-[11px]" style={{ color: theme.textMuted }}>
+                    Ø {fpsStats.ft.avg.toFixed(1)} · Peak {fpsStats.ft.max.toFixed(1)} ms
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3">
+              <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
+                <span>Monitor-Limit</span>
+                <span className="font-mono tabular-nums">{config.monitorRefreshHz} Hz</span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
+                <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
+                  {visibleSamples.length > 0 && fpsStats.hasActiveFps ? `${Math.round(fpsStats.hzPct)}%` : '—'}
+                </span>
+                {fpsStats.hasActiveFps && (
+                  <span className="text-[11px]" style={{ color: theme.textMuted }}>
+                    {Math.round(fpsStats.fps.current)} / {config.monitorRefreshHz} FPS
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Series Filter Row */}
+        <div
+          className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b shrink-0"
+          style={{ borderColor: theme.cardBorder }}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(tab === 'temps'
+              ? [
+                  { label: 'CPU', active: showCpu, color: theme.gaugeAccent, toggle: () => setShowCpu((v) => !v) },
+                  { label: 'GPU', active: showGpu, color: theme.fpsColor, toggle: () => setShowGpu((v) => !v) },
+                  { label: 'Hotspot', active: showHotspot, color: theme.barWarn, toggle: () => setShowHotspot((v) => !v) },
+                  { label: 'Last %', active: showLoad, color: theme.textMuted, toggle: () => setShowLoad((v) => !v) },
+                  { label: 'Limits', active: showThresholds, color: theme.barCrit, toggle: () => setShowThresholds((v) => !v) },
+                ]
+              : [
+                  { label: 'FPS', active: showFps, color: theme.fpsColor, toggle: () => setShowFps((v) => !v) },
+                  { label: '1%-Low', active: showLow1, color: theme.barWarn, toggle: () => setShowLow1((v) => !v) },
+                  { label: 'Frametime ms', active: showFrametime, color: theme.gaugeAccent, toggle: () => setShowFrametime((v) => !v) },
+                  { label: 'Ziel-Hz', active: showHzLimit, color: theme.barGood, toggle: () => setShowHzLimit((v) => !v) },
+                ]
+            ).map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={item.toggle}
+                className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0"
+                style={{
+                  backgroundColor: item.active ? hexToRgba(item.color, 0.14) : 'transparent',
+                  borderColor: item.active ? hexToRgba(item.color, 0.48) : theme.cardBorder,
+                  color: item.active ? theme.textPrimary : theme.textMuted,
+                }}
+              >
+                <span
+                  className="inline-block w-2 h-2 rounded-sm"
+                  style={{ backgroundColor: item.active ? item.color : hexToRgba(theme.textMuted, 0.35) }}
+                />
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <span className="text-[11px] font-mono tabular-nums whitespace-nowrap" style={{ color: theme.textMuted }}>
+            Intervall {config.refreshMs} ms · Fenster {range === 'all' ? 'Gesamt' : `${Number(range) / 60} Min`}
+          </span>
+        </div>
+
+        {/* Main Chart Viewport + Peaks / Drops Table */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
+          <div className="relative flex-1 min-h-[260px] px-2 pt-2">
+            <div
+              ref={chartContainerRef}
+              className={`w-full h-full min-h-[250px] ${visibleSamples.length === 0 ? 'invisible pointer-events-none' : ''}`}
+            />
+            {visibleSamples.length === 0 && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center px-6">
+                <div className="text-sm font-medium" style={{ color: theme.textPrimary }}>
+                  Keine Messdaten im aktuellen Zeitraum
+                </div>
+                <div className="text-xs" style={{ color: theme.textMuted }}>
+                  {isLive
+                    ? 'Neue Messpunkte werden automatisch aufgezeichnet, sobald der Live-Modus läuft.'
+                    : 'Wechsle im Seitenpanel auf „Live“, um fortlaufend Daten aufzuzeichnen.'}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Summary Table */}
+          <div className="border-t shrink-0" style={{ borderColor: theme.cardBorder }}>
+            <div
+              className="px-5 py-2 flex items-center justify-between text-xs font-medium border-b"
+              style={{ backgroundColor: hexToRgba(theme.cardBg, bgAlpha), borderColor: theme.cardBorder, color: theme.textMuted }}
+            >
+              <span>{tab === 'temps' ? 'Höchstwerte im Zeitfenster' : 'Stärkste FPS-Einbrüche im Zeitfenster'}</span>
+              <span className="font-mono tabular-nums">
+                {tab === 'temps' ? recentTempPeaks.length : recentFpsDrops.length} Einträge
+              </span>
+            </div>
+
+            {tab === 'temps' ? (
+              recentTempPeaks.length === 0 ? (
+                <div className="px-5 py-4 text-xs" style={{ color: theme.textMuted }}>
+                  Noch keine Spitzenwerte vorhanden.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b text-left" style={{ borderColor: theme.cardBorder, color: theme.textMuted }}>
+                        <th className="py-2 px-5 font-medium">Zeit</th>
+                        <th className="py-2 px-3 font-medium">Sensor</th>
+                        <th className="py-2 px-3 font-medium text-right">Temperatur</th>
+                        <th className="py-2 px-3 font-medium text-right">Hotspot</th>
+                        <th className="py-2 px-3 font-medium text-right">Last</th>
+                        <th className="py-2 px-5 font-medium text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recentTempPeaks.map((row, idx) => {
+                        const st = getTempStatus(row.tempC, config.tempWarnC, config.tempCritC, theme.barGood, theme.barWarn, theme.barCrit);
+                        return (
+                          <tr
+                            key={`${row.ts}-${idx}`}
+                            className="h-9 border-b last:border-b-0 hover:bg-white/[0.03] transition-colors font-mono tabular-nums"
+                            style={{ borderColor: hexToRgba(theme.cardBorder, 0.7) }}
+                          >
+                            <td className="px-5 whitespace-nowrap" style={{ color: theme.textMuted }}>
+                              {formatClockTime(row.ts)}
+                            </td>
+                            <td className="px-3 font-sans font-medium" style={{ color: theme.textPrimary }}>
+                              {row.source}
+                            </td>
+                            <td className="px-3 text-right font-semibold" style={{ color: theme.textPrimary }}>
+                              {row.tempC.toFixed(1)}°C
+                            </td>
+                            <td className="px-3 text-right" style={{ color: theme.textMuted }}>
+                              {row.hotspotC !== null ? `${row.hotspotC.toFixed(1)}°C` : '—'}
+                            </td>
+                            <td className="px-3 text-right" style={{ color: theme.textMuted }}>
+                              {Math.round(row.load)}%
+                            </td>
+                            <td className="px-5 text-right font-sans font-medium" style={{ color: st.color }}>
+                              {st.label}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            ) : recentFpsDrops.length === 0 ? (
+              <div className="px-5 py-4 text-xs" style={{ color: theme.textMuted }}>
+                Keine aktiven FPS-Werte im Zeitfenster vorhanden.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b text-left" style={{ borderColor: theme.cardBorder, color: theme.textMuted }}>
+                      <th className="py-2 px-5 font-medium">Zeit</th>
+                      <th className="py-2 px-3 font-medium text-right">FPS</th>
+                      <th className="py-2 px-3 font-medium text-right">1%-Low</th>
+                      <th className="py-2 px-3 font-medium text-right">Frametime</th>
+                      <th className="py-2 px-3 font-medium text-right">GPU-Last</th>
+                      <th className="py-2 px-5 font-medium text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentFpsDrops.map((row, idx) => {
+                      const st = getFpsStatus(row.fps, row.low1, theme.barGood, theme.barWarn, theme.barCrit);
+                      return (
+                        <tr
+                          key={`${row.ts}-${idx}`}
+                          className="h-9 border-b last:border-b-0 hover:bg-white/[0.03] transition-colors font-mono tabular-nums"
+                          style={{ borderColor: hexToRgba(theme.cardBorder, 0.7) }}
+                        >
+                          <td className="px-5 whitespace-nowrap" style={{ color: theme.textMuted }}>
+                            {formatClockTime(row.ts)}
+                          </td>
+                          <td className="px-3 text-right font-semibold" style={{ color: theme.textPrimary }}>
+                            {Math.round(row.fps)} FPS
+                          </td>
+                          <td className="px-3 text-right" style={{ color: theme.textMuted }}>
+                            {Math.round(row.low1)} FPS
+                          </td>
+                          <td className="px-3 text-right" style={{ color: theme.textMuted }}>
+                            {row.frametimeMs.toFixed(1)} ms
+                          </td>
+                          <td className="px-3 text-right" style={{ color: theme.textMuted }}>
+                            {Math.round(row.gpuLoad)}%
+                          </td>
+                          <td className="px-5 text-right font-sans font-medium" style={{ color: st.color }}>
+                            {st.label}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

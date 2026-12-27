@@ -51,6 +51,8 @@ const MAX_TEMP_HISTORY_SAMPLES = 360;
 function seedTempHistory(base: TelemetryData, stepMs: number): TempHistorySample[] {
   const cpuHist = base.cpuTempHistory?.length ? base.cpuTempHistory : [base.cpuTempC];
   const gpuHist = base.gpuTempHistory?.length ? base.gpuTempHistory : [base.gpuTempC];
+  const fpsHist = base.fpsHistory?.length ? base.fpsHistory : [base.fps];
+  const ftHist = base.frametimeHistory?.length ? base.frametimeHistory : [base.frametimeMs ?? (base.fps > 0 ? 1000 / base.fps : 0)];
   const count = 72;
   const now = Date.now();
   const safeStep = Math.max(1000, stepMs);
@@ -59,12 +61,18 @@ function seedTempHistory(base: TelemetryData, stepMs: number): TempHistorySample
     const t = i / Math.max(1, count - 1);
     const ci = Math.min(cpuHist.length - 1, Math.floor(t * (cpuHist.length - 1)));
     const gi = Math.min(gpuHist.length - 1, Math.floor(t * (gpuHist.length - 1)));
+    const fi = Math.min(fpsHist.length - 1, Math.floor(t * (fpsHist.length - 1)));
+    const fti = Math.min(ftHist.length - 1, Math.floor(t * (ftHist.length - 1)));
     const wave = Math.sin(i * 0.35) * 1.4 + Math.cos(i * 0.17) * 0.9;
     const cpuTempC = clamp(cpuHist[ci] + wave, 30, 96);
     const gpuTempC = clamp(gpuHist[gi] + wave * 0.75, 32, 92);
     const gpuHotspotC = clamp(gpuTempC + 8 + Math.abs(Math.sin(i * 0.25)) * 6, gpuTempC + 4, 106);
     const cpuLoad = clamp(base.cpuLoad + Math.sin(i * 0.35) * 12, 4, 98);
     const gpuLoad = clamp(base.gpuLoad + Math.cos(i * 0.28) * 10, 4, 100);
+    const rawFps = fpsHist[fi];
+    const fps = rawFps > 0 ? clamp(rawFps + Math.sin(i * 0.42) * 8 + Math.cos(i * 0.19) * 5, 20, 240) : 0;
+    const fpsLow1 = fps > 0 ? clamp(fps - 14 - Math.abs(Math.sin(i * 0.31)) * 12, 12, fps) : 0;
+    const frametimeMs = fps > 0 ? clamp(ftHist[fti] > 0 ? 1000 / fps + Math.sin(i * 0.29) * 0.45 : 1000 / fps, 1.0, 120.0) : 0;
     out.push({
       ts: now - (count - 1 - i) * safeStep,
       cpuTempC,
@@ -72,6 +80,9 @@ function seedTempHistory(base: TelemetryData, stepMs: number): TempHistorySample
       gpuHotspotC,
       cpuLoad,
       gpuLoad,
+      fps,
+      frametimeMs,
+      fpsLow1,
     });
   }
   return out;
@@ -172,6 +183,9 @@ export default function App() {
           gpuHotspotC: nextHotspotC,
           cpuLoad,
           gpuLoad,
+          fps,
+          frametimeMs,
+          fpsLow1,
         };
         const updated = [...hist, entry];
         return updated.length > MAX_TEMP_HISTORY_SAMPLES
@@ -475,7 +489,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setPreviewMode((m) => (m === 'temps' ? 'panel' : 'temps'))}
-                  title="Detaillierten CPU/GPU-Temperaturverlauf umschalten"
+                  title="Detaillierten Temperatur-, FPS- und Frametime-Verlauf umschalten"
                   className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium border rounded transition-colors whitespace-nowrap ${
                     previewMode === 'temps'
                       ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
@@ -483,7 +497,7 @@ export default function App() {
                   }`}
                 >
                   <TrendingUp size={13} />
-                  <span className="hidden sm:inline">Temp-Verlauf</span>
+                  <span className="hidden sm:inline">Verlauf</span>
                 </button>
                 <button
                   onClick={() => {

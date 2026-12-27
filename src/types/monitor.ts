@@ -148,6 +148,7 @@ export interface MonitorConfig {
 
   // Appearance (opacity & custom background)
   bgOpacity?: number;
+  bgBlur?: boolean;
   windowOpacity?: number;
   bgImagePath?: string;
   bgImageDataUrl?: string;
@@ -184,6 +185,9 @@ export interface TempHistorySample {
   gpuHotspotC: number;
   cpuLoad: number;
   gpuLoad: number;
+  fps?: number;
+  frametimeMs?: number;
+  fpsLow1?: number;
 }
 
 export interface TelemetryData {

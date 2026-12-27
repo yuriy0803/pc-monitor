@@ -955,13 +955,14 @@ export function SensorPanel({
       }
     : undefined;
 
+  const useBlur = config.bgBlur !== false;
   const baseCardAlpha = isGlass ? 0.72 : isApex ? 0.9 : 1;
   const effectiveCardAlpha = baseCardAlpha * bgAlpha;
   const cardStyle: React.CSSProperties = {
     backgroundColor: hexToRgba(theme.cardBg, effectiveCardAlpha),
     border: `${config.borderWidth}px solid ${isGlass ? hexToRgba('#ffffff', 0.11) : theme.cardBorder}`,
     borderRadius: `${config.cardRadius}px`,
-    backdropFilter: (isGlass || isApex) && bgAlpha > 0.05 ? 'blur(16px)' : undefined,
+    backdropFilter: useBlur && (isGlass || isApex || bgAlpha < 0.999) && bgAlpha > 0.05 ? 'blur(16px)' : undefined,
     boxShadow:
       isApex || isGlass
         ? `inset 0 1px 0 rgba(255,255,255,0.065), 0 16px 40px -24px rgba(0,0,0,${(0.85 * bgAlpha).toFixed(2)})`

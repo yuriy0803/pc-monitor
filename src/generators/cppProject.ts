@@ -288,6 +288,7 @@ struct MonitorConfig {
     bool autoGameProfile = ${config.autoGameProfile ? 'true' : 'false'};
     int autoGameThresholdPct = ${config.autoGameThresholdPct ?? 45};
     int bgOpacity = ${config.bgOpacity ?? 100};
+    bool bgBlur = ${config.bgBlur === false ? 'false' : 'true'};
     int windowOpacity = ${config.windowOpacity ?? 100};
 
     float cardRadius = ${config.cardRadius.toFixed(1)}f;
@@ -565,6 +566,7 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "auto_game_profile") cfg.autoGameProfile = (val == "1" || val == "true");
                 else if (key == "auto_game_threshold_pct") cfg.autoGameThresholdPct = std::clamp(std::stoi(val), 20, 95);
                 else if (key == "bg_opacity") cfg.bgOpacity = std::clamp(std::stoi(val), 0, 100);
+                else if (key == "bg_blur") cfg.bgBlur = (val == "1" || val == "true");
                 else if (key == "window_opacity") cfg.windowOpacity = std::clamp(std::stoi(val), 20, 100);
             } else if (section == "Sensors") {
                 if (key == "lhm_http_enabled") cfg.lhmHttpEnabled = (val == "1" || val == "true");
@@ -720,6 +722,7 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "auto_game_profile=" << (cfg.autoGameProfile ? 1 : 0) << "\\n";
     file << "auto_game_threshold_pct=" << cfg.autoGameThresholdPct << "\\n";
     file << "bg_opacity=" << cfg.bgOpacity << "\\n";
+    file << "bg_blur=" << (cfg.bgBlur ? 1 : 0) << "\\n";
     file << "window_opacity=" << cfg.windowOpacity << "\\n\\n";
 
     file << "[Sensors]\\n";
@@ -4037,11 +4040,21 @@ bool SensorRenderer::CreateDeviceResources() {
     D2D1_SIZE_U size = D2D1::SizeU(cw, ch);
     // D2D1_PRESENT_OPTIONS_IMMEDIATELY verhindert VSync-Blockaden beim Ziehen (DWM verhindert Tearing!)
     if (!hwndTarget_) {
+        D2D1_RENDER_TARGET_PROPERTIES alphaProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
+        );
         if (FAILED(factory_->CreateHwndRenderTarget(
-                D2D1::RenderTargetProperties(),
+                alphaProps,
                 D2D1::HwndRenderTargetProperties(hwnd_, size, D2D1_PRESENT_OPTIONS_IMMEDIATELY),
                 &hwndTarget_))) {
-            return false;
+            // Fallback fuer Legacy-Systeme / RDP ohne Premultiplied-Alpha-Support
+            if (FAILED(factory_->CreateHwndRenderTarget(
+                    D2D1::RenderTargetProperties(),
+                    D2D1::HwndRenderTargetProperties(hwnd_, size, D2D1_PRESENT_OPTIONS_IMMEDIATELY),
+                    &hwndTarget_))) {
+                return false;
+            }
         }
         lastClientW_ = cw;
         lastClientH_ = ch;
@@ -5805,7 +5818,11 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
     // Blitzschneller GPU-Blit auf das Fenster (ideal fuer butterweiches 144 Hz Verschieben!)
     hwndTarget_->BeginDraw();
     hwndTarget_->SetTransform(D2D1::Matrix3x2F::Identity());
-    hwndTarget_->Clear(ToD2D(cfg.background));
+    if (std::clamp(cfg.bgOpacity, 0, 100) < 100) {
+        hwndTarget_->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    } else {
+        hwndTarget_->Clear(ToD2D(cfg.background));
+    }
 
     D2D1_SIZE_F win = hwndTarget_->GetSize();
     float sx = win.width / BASE_W;
@@ -7301,6 +7318,8 @@ float SettingsWindow::RenderDesignTab(float x, float y, float w) {
     y += 38.0f;
     DrawIntStepperRow(L"Panel-Deckkraft (gesamt)", &workingCfg_.windowOpacity, 20, 100, 5, L" %", x, y, w, 20);
     y += 38.0f;
+    DrawSwitchRow(L"DWM-Blur (Windows 11 Acrylic)", &workingCfg_.bgBlur, x, y, w, IsHovered(D2D1::RectF(x, y, x + w, y + 34.0f), true));
+    y += 38.0f;
     DrawIntStepperRow(L"Bild-Deckkraft", &workingCfg_.bgImageOpacity, 0, 100, 5, L" %", x, y, w, 21);
     y += 40.0f;
 
@@ -8418,6 +8437,16 @@ namespace {
             BYTE alpha = static_cast<BYTE>(std::clamp((op * 255 + 50) / 100, 51, 255));
             SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
         }
+
+        // Echte Per-Pixel-Hintergrundtransparenz & optionaler Windows-11-Acrylic-Blur via DWM
+        int bgOp = std::clamp(g_cfg.bgOpacity, 0, 100);
+        MARGINS margins = (bgOp < 100) ? MARGINS{ -1, -1, -1, -1 } : MARGINS{ 0, 0, 0, 0 };
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+        // DWMWA_SYSTEMBACKDROP_TYPE (38): 1 = DWMSBT_NONE, 3 = DWMSBT_TRANSIENTWINDOW (Acrylic)
+        const DWORD kDwmSystemBackdropType = 38;
+        int backdropType = (bgOp < 100 && bgOp > 0 && g_cfg.bgBlur && !g_cfg.clickThrough) ? 3 : 1;
+        DwmSetWindowAttribute(hwnd, kDwmSystemBackdropType, &backdropType, sizeof(backdropType));
     }
 
     void ToggleClickThrough(HWND hwnd) {
