@@ -104,6 +104,36 @@ export default function App() {
   const [isBenchmarking, setIsBenchmarking] = useState(false);
   const [benchCount, setBenchCount] = useState(0);
   const benchRowsRef = useRef<BenchRow[]>([]);
+  const lastAlarmAudioRef = useRef<number>(0);
+
+  const playTempAlarmSound = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const playTone = (freq: number, start: number, duration: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + start);
+        gain.gain.setValueAtTime(0.001, now + start);
+        gain.gain.exponentialRampToValueAtTime(0.11, now + start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + start + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + start);
+        osc.stop(now + start + duration + 0.02);
+      };
+      playTone(880, 0, 0.16);
+      playTone(1174.66, 0.18, 0.2);
+      window.setTimeout(() => {
+        void ctx.close();
+      }, 650);
+    } catch {
+      // Ignore autoplay/audio errors
+    }
+  }, []);
 
   // Persist user customizations locally
   useEffect(() => {
@@ -170,9 +200,14 @@ export default function App() {
       const netPingCfMs = Math.round(clamp(11 + Math.random() * 12, 8, 55));
       const netPingGoogleMs = Math.round(clamp(16 + Math.random() * 14, 12, 65));
       const topProcesses = [
-        { name: fps > 20 ? 'Cyberpunk2077.exe' : 'System', cpuPct: Number((cpuLoad * 0.68).toFixed(1)), ramMb: Math.round(ramUsedMb * 0.52) },
+        { name: fps > 20 ? 'Cyberpunk2077.exe' : 'System', cpuPct: Number((cpuLoad * 0.62).toFixed(1)), ramMb: Math.round(ramUsedMb * 0.48) },
         { name: 'Discord.exe', cpuPct: Number(clamp(cpuLoad * 0.08 + 1.1, 0.4, 12).toFixed(1)), ramMb: 840 },
-        { name: 'chrome.exe', cpuPct: Number(clamp(cpuLoad * 0.06 + 0.8, 0.3, 18).toFixed(1)), ramMb: 1580 },
+        { name: 'chrome.exe', cpuPct: Number(clamp(cpuLoad * 0.07 + 0.9, 0.3, 18).toFixed(1)), ramMb: Math.round(clamp(1420 + Math.sin(phase * 0.3) * 280, 950, 2600)) },
+        { name: 'obs64.exe', cpuPct: Number(clamp(cpuLoad * 0.05 + 0.8, 0.2, 9).toFixed(1)), ramMb: Math.round(clamp(880 + Math.cos(phase * 0.2) * 140, 620, 1450)) },
+        { name: 'steamwebhelper.exe', cpuPct: Number(clamp(cpuLoad * 0.03 + 0.5, 0.2, 6).toFixed(1)), ramMb: 710 },
+        { name: 'explorer.exe', cpuPct: Number(clamp(0.4 + Math.random() * 0.6, 0.2, 3).toFixed(1)), ramMb: 328 },
+        { name: 'audiodg.exe', cpuPct: Number(clamp(0.3 + Math.random() * 0.5, 0.1, 2.5).toFixed(1)), ramMb: 118 },
+        { name: 'MsMpEng.exe', cpuPct: Number(clamp(0.2 + Math.random() * 0.8, 0.1, 4).toFixed(1)), ramMb: 392 },
       ];
 
       setTempHistory((hist) => {
@@ -299,6 +334,32 @@ export default function App() {
     benchRowsRef.current.push(row);
     setBenchCount(benchRowsRef.current.length);
   }, [isBenchmarking, telemetry]);
+
+  // Play optional audio alarm when CPU or GPU exceeds user-defined temperature limit (15s cooldown)
+  useEffect(() => {
+    if (config.tempAlertsEnabled === false || !config.tempAlertSound) return;
+    const cpuLimit = config.cpuTempLimitC ?? config.tempCritC;
+    const gpuLimit = config.gpuTempLimitC ?? config.tempCritC;
+    const exceeded =
+      telemetry.cpuTempC >= cpuLimit ||
+      telemetry.gpuTempC >= gpuLimit ||
+      telemetry.gpuHotspotC >= gpuLimit + 12;
+    if (!exceeded) return;
+    const now = Date.now();
+    if (now - lastAlarmAudioRef.current < 15000) return;
+    lastAlarmAudioRef.current = now;
+    playTempAlarmSound();
+  }, [
+    telemetry.cpuTempC,
+    telemetry.gpuTempC,
+    telemetry.gpuHotspotC,
+    config.tempAlertsEnabled,
+    config.tempAlertSound,
+    config.cpuTempLimitC,
+    config.gpuTempLimitC,
+    config.tempCritC,
+    playTempAlarmSound,
+  ]);
 
   const exportBenchmarkCsv = useCallback(() => {
     const rows = benchRowsRef.current;
@@ -560,6 +621,8 @@ export default function App() {
                 onSimProfileChange={setSimProfile}
                 activeTab={sidebarTab}
                 onTabChange={setSidebarTab}
+                telemetry={telemetry}
+                onTestAlarmSound={playTempAlarmSound}
               />
             </div>
           )}

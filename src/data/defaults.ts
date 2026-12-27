@@ -311,11 +311,17 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   showVoltages: false,
   showFrametimeGraph: true,
   showFpsLow01: true,
-  showTopProcesses: false,
+  showTopProcesses: true,
+  topProcessesCount: 5,
+  topProcessesSort: 'cpu',
 
   tempAlertsEnabled: true,
   tempAlertHighlight: true,
+  tempAlertPulse: true,
   tempAlertToast: true,
+  tempAlertSound: false,
+  cpuTempLimitC: 80,
+  gpuTempLimitC: 80,
 
   swapTopRow: false,
   swapMidRow: false,
@@ -516,6 +522,9 @@ export const SCREENSHOT_TELEMETRY: TelemetryData = {
     { name: 'System', cpuPct: 1.8, ramMb: 192 },
     { name: 'chrome.exe', cpuPct: 1.4, ramMb: 1420 },
     { name: 'Discord.exe', cpuPct: 0.9, ramMb: 485 },
+    { name: 'explorer.exe', cpuPct: 0.5, ramMb: 310 },
+    { name: 'steamwebhelper.exe', cpuPct: 0.4, ramMb: 640 },
+    { name: 'MsMpEng.exe', cpuPct: 0.3, ramMb: 285 },
   ],
 };
 
@@ -606,6 +615,9 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
       { name: 'Cyberpunk2077.exe', cpuPct: 38.4, ramMb: 11240 },
       { name: 'Discord.exe', cpuPct: 3.1, ramMb: 840 },
       { name: 'chrome.exe', cpuPct: 2.2, ramMb: 1680 },
+      { name: 'obs64.exe', cpuPct: 1.8, ramMb: 920 },
+      { name: 'steamwebhelper.exe', cpuPct: 1.2, ramMb: 710 },
+      { name: 'audiodg.exe', cpuPct: 0.6, ramMb: 112 },
     ],
   },
   stress: {
@@ -659,6 +671,9 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
       { name: 'FurMark.exe', cpuPct: 49.2, ramMb: 4210 },
       { name: 'Cinebench.exe', cpuPct: 46.8, ramMb: 18900 },
       { name: 'obs64.exe', cpuPct: 2.9, ramMb: 1620 },
+      { name: 'chrome.exe', cpuPct: 1.9, ramMb: 1940 },
+      { name: 'Discord.exe', cpuPct: 1.4, ramMb: 860 },
+      { name: 'HWiNFO64.exe', cpuPct: 0.8, ramMb: 248 },
     ],
   },
 };
@@ -730,6 +745,8 @@ show_voltages=${config.showVoltages === true ? 1 : 0}
 show_frametime_graph=${config.showFrametimeGraph !== false ? 1 : 0}
 show_fps_low01=${config.showFpsLow01 !== false ? 1 : 0}
 show_top_processes=${config.showTopProcesses ? 1 : 0}
+top_processes_count=${config.topProcessesCount ?? 5}
+top_processes_sort=${config.topProcessesSort ?? 'cpu'}
 swap_top_row=${config.swapTopRow ? 1 : 0}
 swap_mid_row=${config.swapMidRow ? 1 : 0}
 row_order=${(config.rowOrder ?? ['top', 'mid', 'bot']).join(',')}
@@ -772,7 +789,11 @@ fan_warn_rpm=${config.fanWarnRpm}
 fan_crit_rpm=${config.fanCritRpm}
 temp_alerts_enabled=${config.tempAlertsEnabled !== false ? 1 : 0}
 temp_alert_highlight=${config.tempAlertHighlight !== false ? 1 : 0}
+temp_alert_pulse=${config.tempAlertPulse !== false ? 1 : 0}
 temp_alert_toast=${config.tempAlertToast !== false ? 1 : 0}
+temp_alert_sound=${config.tempAlertSound ? 1 : 0}
+cpu_temp_limit_c=${config.cpuTempLimitC ?? config.tempCritC}
+gpu_temp_limit_c=${config.gpuTempLimitC ?? config.tempCritC}
 
 [Colors]
 background=${config.theme.background}
@@ -899,6 +920,8 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'show_frametime_graph') { next.showFrametimeGraph = toBool(val); applied++; }
       else if (key === 'show_fps_low01') { next.showFpsLow01 = toBool(val); applied++; }
       else if (key === 'show_top_processes') { next.showTopProcesses = toBool(val); applied++; }
+      else if (key === 'top_processes_count') { next.topProcessesCount = Math.max(3, Math.min(8, Math.round(toNum(val, 5)))); applied++; }
+      else if (key === 'top_processes_sort') { next.topProcessesSort = val === 'ram' ? 'ram' : 'cpu'; applied++; }
       else if (key === 'bg_image_path') { next.bgImagePath = val; applied++; }
       else if (key === 'bg_image_opacity') { next.bgImageOpacity = Math.max(0, Math.min(100, Math.round(toNum(val, 35)))); applied++; }
       else if (key === 'swap_top_row') { next.swapTopRow = toBool(val); applied++; }
@@ -959,7 +982,11 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'fan_crit_rpm') { next.fanCritRpm = toNum(val, next.fanCritRpm); applied++; }
       else if (key === 'temp_alerts_enabled') { next.tempAlertsEnabled = toBool(val); applied++; }
       else if (key === 'temp_alert_highlight') { next.tempAlertHighlight = toBool(val); applied++; }
+      else if (key === 'temp_alert_pulse') { next.tempAlertPulse = toBool(val); applied++; }
       else if (key === 'temp_alert_toast') { next.tempAlertToast = toBool(val); applied++; }
+      else if (key === 'temp_alert_sound') { next.tempAlertSound = toBool(val); applied++; }
+      else if (key === 'cpu_temp_limit_c') { next.cpuTempLimitC = Math.max(45, Math.min(105, Math.round(toNum(val, next.tempCritC)))); applied++; }
+      else if (key === 'gpu_temp_limit_c') { next.gpuTempLimitC = Math.max(45, Math.min(105, Math.round(toNum(val, next.tempCritC)))); applied++; }
     } else if (section === 'Colors' && isHex(val)) {
       next.theme.id = 'custom';
       next.theme.name = 'Importiert';

@@ -16,6 +16,7 @@ import {
   SlidersHorizontal,
   Trash2,
   Upload,
+  Volume2,
 } from 'lucide-react';
 import {
   COLOR_THEMES,
@@ -26,7 +27,7 @@ import {
   createConfigIni,
   parseConfigIni,
 } from '../data/defaults';
-import type { BarStyle, BotCardKey, DesignStyle, MonitorConfig, RowKey, SavedProfile, SimProfile } from '../types/monitor';
+import type { BarStyle, BotCardKey, DesignStyle, MonitorConfig, RowKey, SavedProfile, SimProfile, TelemetryData } from '../types/monitor';
 
 const PROFILES_STORAGE_KEY = 'pc-monitor-studio-profiles-v1';
 
@@ -51,6 +52,8 @@ interface ControlSidebarProps {
   onSimProfileChange: (profile: SimProfile) => void;
   activeTab?: SidebarTabId;
   onTabChange?: (tab: SidebarTabId) => void;
+  telemetry?: TelemetryData;
+  onTestAlarmSound?: () => void;
 }
 
 export function ControlSidebar({
@@ -61,6 +64,8 @@ export function ControlSidebar({
   onSimProfileChange,
   activeTab: controlledTab,
   onTabChange,
+  telemetry,
+  onTestAlarmSound,
 }: ControlSidebarProps) {
   const [internalTab, setInternalTab] = useState<SidebarTabId>('design');
   const [profiles, setProfiles] = useState<SavedProfile[]>(() => loadSavedProfiles());
@@ -971,13 +976,64 @@ export function ControlSidebar({
             </SensorGroup>
 
             <SensorGroup
-              title="Prozesse"
+              title="Prozesse (Live-Liste)"
               enabled={Boolean(config.showTopProcesses)}
               onToggle={(v) => update('showTopProcesses', v)}
             >
-              <p className="text-[11px] text-zinc-400 leading-relaxed">
-                Zeigt unten die Top-3 Prozesse nach CPU-Last und RAM-Verbrauch an (in der Windows-App live alle 3 s aktualisiert).
-              </p>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                  <span>Anzahl Zeilen</span>
+                  <div className="flex items-center gap-1">
+                    {[3, 5, 6, 8].map((n) => {
+                      const active = (config.topProcessesCount ?? 5) === n;
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => update('topProcessesCount', n)}
+                          className={`px-2 py-0.5 text-[10px] font-mono rounded border transition-colors ${
+                            active
+                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                              : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                  <span>Sortierung</span>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: 'cpu', label: 'CPU-Last' },
+                        { id: 'ram', label: 'RAM' },
+                      ] as { id: 'cpu' | 'ram'; label: string }[]
+                    ).map((opt) => {
+                      const active = (config.topProcessesSort ?? 'cpu') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => update('topProcessesSort', opt.id)}
+                          className={`px-2 py-0.5 text-[10px] font-medium rounded border transition-colors ${
+                            active
+                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                              : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <p className="text-[10px] text-zinc-500 leading-relaxed">
+                  Zeigt die ressourcenintensivsten Prozesse mit CPU- und RAM-Balken an (in der Windows-App live alle 3 s aktualisiert).
+                </p>
+              </div>
             </SensorGroup>
           </>
         )}
@@ -1489,12 +1545,118 @@ export function ControlSidebar({
           </>
         )}
 
-        {activeTab === 'thresholds' && (
+        {activeTab === 'thresholds' && (() => {
+          const minScale = 30;
+          const maxScale = 105;
+          const pct = (v: number) => Math.max(0, Math.min(100, ((v - minScale) / (maxScale - minScale)) * 100));
+          const warnPct = pct(config.tempWarnC);
+          const critPct = pct(config.tempCritC);
+          const cpuLimitC = config.cpuTempLimitC ?? config.tempCritC;
+          const gpuLimitC = config.gpuTempLimitC ?? config.tempCritC;
+          const cpuNow = telemetry?.cpuTempC ?? 0;
+          const gpuNow = telemetry?.gpuTempC ?? 0;
+          const cpuExceeded = Boolean(telemetry && cpuNow >= cpuLimitC);
+          const gpuExceeded = Boolean(telemetry && (gpuNow >= gpuLimitC || (telemetry.gpuHotspotC ?? 0) >= gpuLimitC + 12));
+
+          return (
           <>
             <div className="space-y-3">
               <h3 className="text-xs font-semibold text-zinc-200">Temperatur-Grenzwerte</h3>
-              <SliderRow label="Warnung (Gelb)" value={config.tempWarnC} min={45} max={85} unit="°C" onChange={(v) => update('tempWarnC', v)} />
-              <SliderRow label="Kritisch (Rot)" value={config.tempCritC} min={60} max={100} unit="°C" onChange={(v) => update('tempCritC', v)} />
+              <SliderRow
+                label="Warnung (Gelb)"
+                value={config.tempWarnC}
+                min={45}
+                max={85}
+                unit="°C"
+                onChange={(v) => {
+                  const nextCrit = Math.max(config.tempCritC, v + 5);
+                  onChange({ ...config, tempWarnC: v, tempCritC: Math.min(100, nextCrit) });
+                }}
+              />
+              <SliderRow
+                label="Kritisch (Rot)"
+                value={config.tempCritC}
+                min={60}
+                max={100}
+                unit="°C"
+                onChange={(v) => {
+                  const nextWarn = Math.min(config.tempWarnC, v - 5);
+                  onChange({ ...config, tempCritC: v, tempWarnC: Math.max(45, nextWarn) });
+                }}
+              />
+
+              {/* Visual Temperature Threshold Scale */}
+              <div className="pt-1 space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                  <span>Visuelle Temperaturskala</span>
+                  <span className="font-mono tabular-nums">
+                    {minScale}°C – {maxScale}°C
+                  </span>
+                </div>
+                <div className="relative h-3 w-full rounded overflow-hidden bg-zinc-950 border border-zinc-800/90 flex">
+                  <div style={{ width: `${warnPct}%`, backgroundColor: config.theme.barGood }} className="h-full opacity-80" />
+                  <div style={{ width: `${Math.max(0, critPct - warnPct)}%`, backgroundColor: config.theme.barWarn }} className="h-full opacity-85" />
+                  <div style={{ width: `${Math.max(0, 100 - critPct)}%`, backgroundColor: config.theme.barCrit }} className="h-full opacity-90" />
+                  {telemetry && (
+                    <>
+                      <span
+                        title={`CPU: ${Math.round(cpuNow)}°C`}
+                        className="absolute top-0 bottom-0 w-0.5 bg-white shadow"
+                        style={{ left: `calc(${pct(cpuNow)}% - 1px)` }}
+                      />
+                      <span
+                        title={`GPU: ${Math.round(gpuNow)}°C`}
+                        className="absolute top-0 bottom-0 w-0.5 bg-sky-200 shadow"
+                        style={{ left: `calc(${pct(gpuNow)}% - 1px)` }}
+                      />
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-zinc-500">
+                  <span style={{ color: config.theme.barGood }}>Normal &lt;{config.tempWarnC}°C</span>
+                  <span style={{ color: config.theme.barWarn }}>Warn {config.tempWarnC}°C</span>
+                  <span style={{ color: config.theme.barCrit }}>Krit {config.tempCritC}°C</span>
+                </div>
+                {telemetry && (
+                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums pt-0.5">
+                    <span className={cpuExceeded ? 'text-rose-400 font-semibold' : 'text-zinc-400'}>
+                      CPU: {Math.round(cpuNow)}°C {cpuExceeded ? '· ALARM' : '· OK'}
+                    </span>
+                    <span className={gpuExceeded ? 'text-rose-400 font-semibold' : 'text-zinc-400'}>
+                      GPU: {Math.round(gpuNow)}°C {gpuExceeded ? '· ALARM' : '· OK'}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-3 pt-3 border-t border-zinc-800/80">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-200">Individuelle Alarmlimits</h3>
+                <button
+                  type="button"
+                  onClick={() => onChange({ ...config, cpuTempLimitC: config.tempCritC, gpuTempLimitC: config.tempCritC })}
+                  className="text-[10px] text-zinc-500 hover:text-zinc-200 transition-colors"
+                >
+                  Sync Krit.
+                </button>
+              </div>
+              <SliderRow
+                label="CPU-Alarmgrenze"
+                value={cpuLimitC}
+                min={50}
+                max={105}
+                unit="°C"
+                onChange={(v) => update('cpuTempLimitC', v)}
+              />
+              <SliderRow
+                label="GPU-Alarmgrenze"
+                value={gpuLimitC}
+                min={50}
+                max={105}
+                unit="°C"
+                onChange={(v) => update('gpuTempLimitC', v)}
+              />
             </div>
 
             <div className="space-y-3 pt-3 border-t border-zinc-800/80">
@@ -1510,9 +1672,9 @@ export function ControlSidebar({
             </div>
 
             <div className="space-y-2 pt-3 border-t border-zinc-800/80">
-              <h3 className="text-xs font-semibold text-zinc-200">Temperatur-Warnungen</h3>
+              <h3 className="text-xs font-semibold text-zinc-200">Audio- &amp; visuelle Alarme</h3>
               <ToggleRow
-                label="Warnungen aktiv"
+                label="Alarme aktiv"
                 checked={config.tempAlertsEnabled !== false}
                 onChange={(v) => update('tempAlertsEnabled', v)}
               />
@@ -1522,19 +1684,45 @@ export function ControlSidebar({
                 onChange={(v) => update('tempAlertHighlight', v)}
               />
               <ToggleRow
-                label="Meldung / Tray-Toast (Kritisch)"
+                label="Visuelles Pulsieren (Alarm)"
+                checked={config.tempAlertPulse !== false}
+                onChange={(v) => update('tempAlertPulse', v)}
+              />
+              <ToggleRow
+                label="Banner / Tray-Meldung (Kritisch)"
                 checked={config.tempAlertToast !== false}
                 onChange={(v) => update('tempAlertToast', v)}
               />
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <div className="flex-1 min-w-0">
+                  <ToggleRow
+                    label="Akustischer Alarm (Warnton)"
+                    checked={Boolean(config.tempAlertSound)}
+                    onChange={(v) => update('tempAlertSound', v)}
+                  />
+                </div>
+                {onTestAlarmSound && (
+                  <button
+                    type="button"
+                    onClick={onTestAlarmSound}
+                    title="Warnton testen"
+                    className="flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition-colors shrink-0 whitespace-nowrap"
+                  >
+                    <Volume2 size={11} />
+                    Test
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="pt-4 border-t border-zinc-800/80 space-y-2">
               <p className="text-[11px] text-zinc-400 leading-relaxed">
-                Alle Grenzwerte und Warnungen werden direkt in <span className="font-mono text-zinc-200">config.ini</span> und in den C++-Quellcode übernommen (inkl. Windows Tray-Meldung).
+                Alle Grenzwerte, CPU/GPU-Alarmlimits sowie Audio- und visuelle Alarme werden in <span className="font-mono text-zinc-200">config.ini</span> und das Windows-C++-Projekt übernommen.
               </p>
             </div>
           </>
-        )}
+          );
+        })()}
       </div>
 
       {/* Footer actions */}

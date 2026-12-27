@@ -133,11 +133,17 @@ export interface MonitorConfig {
   showFrametimeGraph?: boolean;
   showFpsLow01?: boolean;
   showTopProcesses?: boolean;
+  topProcessesCount?: number;
+  topProcessesSort?: 'cpu' | 'ram';
 
   // Temperature alerts
   tempAlertsEnabled?: boolean;
   tempAlertHighlight?: boolean;
+  tempAlertPulse?: boolean;
   tempAlertToast?: boolean;
+  tempAlertSound?: boolean;
+  cpuTempLimitC?: number;
+  gpuTempLimitC?: number;
 
   // Flexible card & row ordering
   swapTopRow?: boolean;

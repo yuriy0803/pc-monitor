@@ -1001,17 +1001,20 @@ export function SensorPanel({
 
   const alertsEnabled = config.tempAlertsEnabled !== false;
   const alertHighlight = alertsEnabled && config.tempAlertHighlight !== false;
+  const alertPulse = alertsEnabled && config.tempAlertPulse !== false;
   const alertToast = alertsEnabled && config.tempAlertToast !== false;
+  const cpuLimitC = config.cpuTempLimitC ?? config.tempCritC;
+  const gpuLimitC = config.gpuTempLimitC ?? config.tempCritC;
   const cpuAlert: 'none' | 'warn' | 'crit' = !alertsEnabled
     ? 'none'
-    : telemetry.cpuTempC >= config.tempCritC
+    : telemetry.cpuTempC >= cpuLimitC
     ? 'crit'
     : telemetry.cpuTempC >= config.tempWarnC
     ? 'warn'
     : 'none';
   const gpuAlert: 'none' | 'warn' | 'crit' = !alertsEnabled
     ? 'none'
-    : telemetry.gpuTempC >= config.tempCritC || telemetry.gpuHotspotC >= config.tempCritC + 12
+    : telemetry.gpuTempC >= gpuLimitC || telemetry.gpuHotspotC >= gpuLimitC + 12
     ? 'crit'
     : telemetry.gpuTempC >= config.tempWarnC || telemetry.gpuHotspotC >= config.tempWarnC + 10
     ? 'warn'
@@ -1022,7 +1025,7 @@ export function SensorPanel({
     const c = level === 'crit' ? theme.barCrit : theme.barWarn;
     return {
       border: `${Math.max(2, config.borderWidth)}px solid ${hexToRgba(c, level === 'crit' ? 0.92 : 0.65)}`,
-      boxShadow: `0 0 ${level === 'crit' ? 32 : 20}px ${hexToRgba(c, level === 'crit' ? 0.28 : 0.16)}, inset 0 1px 0 ${hexToRgba(c, 0.25)}`,
+      boxShadow: `0 0 ${level === 'crit' ? 32 : 20}px ${hexToRgba(c, level === 'crit' ? 0.32 : 0.16)}, inset 0 1px 0 ${hexToRgba(c, 0.25)}`,
     };
   };
 
@@ -1290,7 +1293,7 @@ export function SensorPanel({
           {/* Critical Temperature Toast Banner */}
           {alertToast && (cpuAlert === 'crit' || gpuAlert === 'crit') && (
             <div
-              className="absolute z-30 flex items-center gap-3 px-5 py-2.5 rounded-lg font-mono text-[18px] shadow-2xl"
+              className={`absolute z-30 flex items-center gap-3 px-5 py-2.5 rounded-lg font-mono text-[18px] shadow-2xl ${alertPulse ? 'animate-pulse' : ''}`}
               style={{
                 bottom: `${pad + 14}px`,
                 left: '50%',
@@ -1302,12 +1305,12 @@ export function SensorPanel({
               }}
             >
               <AlertTriangle size={20} color={theme.barCrit} />
-              <span className="font-semibold" style={{ color: theme.barCrit }}>Temperatur-Warnung:</span>
+              <span className="font-semibold" style={{ color: theme.barCrit }}>Temperatur-Alarm:</span>
               <span>
-                {cpuAlert === 'crit' ? `CPU ${Math.round(telemetry.cpuTempC)}°C` : ''}
+                {cpuAlert === 'crit' ? `CPU ${Math.round(telemetry.cpuTempC)}°C (Limit ${cpuLimitC}°C)` : ''}
                 {cpuAlert === 'crit' && gpuAlert === 'crit' ? ' · ' : ''}
                 {gpuAlert === 'crit'
-                  ? `GPU ${Math.round(telemetry.gpuTempC)}°C (Hotspot ${Math.round(telemetry.gpuHotspotC)}°C)`
+                  ? `GPU ${Math.round(telemetry.gpuTempC)}°C (Limit ${gpuLimitC}°C · HS ${Math.round(telemetry.gpuHotspotC)}°C)`
                   : ''}
               </span>
             </div>
@@ -1611,6 +1614,7 @@ export function SensorPanel({
               {config.showCpuCard && (
                 <div
                   {...dndProps('cpu')}
+                  className={alertPulse && cpuAlert === 'crit' ? 'animate-pulse' : undefined}
                   style={{
                     ...cardStyle,
                     ...getAlertStyle(cpuAlert),
@@ -1772,6 +1776,7 @@ export function SensorPanel({
               {config.showGpuCard && (
                 <div
                   {...dndProps('gpu')}
+                  className={alertPulse && gpuAlert === 'crit' ? 'animate-pulse' : undefined}
                   style={{
                     ...cardStyle,
                     ...getAlertStyle(gpuAlert),
@@ -2318,44 +2323,130 @@ export function SensorPanel({
             return null;
           })}
 
-          {config.showTopProcesses && (telemetry.topProcesses?.length ?? 0) > 0 && (
-            <div
-              style={{
-                ...cardStyle,
-                position: 'relative',
-                zIndex: 1,
-                height: '58px',
-                flexShrink: 0,
-                padding: '0 28px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '24px',
-              }}
-            >
-              <span
-                className="font-sans font-semibold tracking-wider uppercase whitespace-nowrap shrink-0"
-                style={{ color: theme.textMuted, fontSize: `${Math.round(16 * fScale)}px` }}
+          {config.showTopProcesses && (telemetry.topProcesses?.length ?? 0) > 0 && (() => {
+            const sortBy = config.topProcessesSort === 'ram' ? 'ram' : 'cpu';
+            const maxCount = Math.max(3, Math.min(8, config.topProcessesCount ?? 5));
+            const sortedProcs = [...(telemetry.topProcesses ?? [])]
+              .sort((a, b) => (sortBy === 'ram' ? b.ramMb - a.ramMb : b.cpuPct - a.cpuPct))
+              .slice(0, maxCount);
+            const maxCpu = Math.max(15, ...sortedProcs.map((p) => p.cpuPct));
+            const maxRam = Math.max(512, ...sortedProcs.map((p) => p.ramMb));
+            const useTwoCols = sortedProcs.length >= 5;
+            const rowsPerCol = useTwoCols ? Math.ceil(sortedProcs.length / 2) : sortedProcs.length;
+
+            const renderProcRow = (proc: (typeof sortedProcs)[number], idx: number) => {
+              const cpuBarPct = Math.max(2, Math.min(100, (proc.cpuPct / maxCpu) * 100));
+              const ramBarPct = Math.max(2, Math.min(100, (proc.ramMb / maxRam) * 100));
+              const cpuColor = getSemanticColor(proc.cpuPct, 25, 50, theme.gaugeAccent, theme.barWarn, theme.barCrit);
+              const ramText = proc.ramMb >= 1024 ? `${(proc.ramMb / 1024).toFixed(1)} GB` : `${Math.round(proc.ramMb)} MB`;
+              return (
+                <div
+                  key={`${proc.name}-${idx}`}
+                  className="grid items-center gap-3 font-mono tabular-nums"
+                  style={{
+                    gridTemplateColumns: '28px minmax(0, 1.3fr) minmax(84px, 0.9fr) 64px minmax(84px, 0.9fr) 76px',
+                    height: '28px',
+                  }}
+                >
+                  <span style={{ color: theme.textMuted, fontSize: `${Math.round(13 * fScale)}px` }}>
+                    #{idx + 1}
+                  </span>
+                  <span
+                    className="font-sans font-semibold truncate"
+                    style={{ color: theme.textPrimary, fontSize: `${Math.round(15 * fScale)}px` }}
+                  >
+                    {proc.name}
+                  </span>
+                  <div
+                    className="h-2 rounded-full overflow-hidden"
+                    style={{ backgroundColor: hexToRgba(theme.textPrimary, 0.08) }}
+                  >
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{ width: `${cpuBarPct}%`, backgroundColor: cpuColor }}
+                    />
+                  </div>
+                  <span
+                    className="text-right font-semibold whitespace-nowrap"
+                    style={{ color: cpuColor, fontSize: `${Math.round(14 * fScale)}px` }}
+                  >
+                    {proc.cpuPct.toFixed(1)}%
+                  </span>
+                  <div
+                    className="h-2 rounded-full overflow-hidden"
+                    style={{ backgroundColor: hexToRgba(theme.textPrimary, 0.08) }}
+                  >
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{ width: `${ramBarPct}%`, backgroundColor: theme.barGood }}
+                    />
+                  </div>
+                  <span
+                    className="text-right whitespace-nowrap"
+                    style={{ color: theme.textMuted, fontSize: `${Math.round(14 * fScale)}px` }}
+                  >
+                    {ramText}
+                  </span>
+                </div>
+              );
+            };
+
+            return (
+              <div
+                style={{
+                  ...cardStyle,
+                  position: 'relative',
+                  zIndex: 1,
+                  flexShrink: 0,
+                  padding: '12px 28px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
               >
-                Top-Prozesse
-              </span>
-              <div className="flex-1 flex items-center justify-around gap-8 min-w-0 font-mono tabular-nums">
-                {(telemetry.topProcesses ?? []).slice(0, 3).map((proc, idx) => (
-                  <div key={`${proc.name}-${idx}`} className="flex items-center gap-3 min-w-0">
-                    <span className="truncate font-semibold" style={{ color: theme.textPrimary, fontSize: `${Math.round(19 * fScale)}px` }}>
-                      {proc.name}
+                <div
+                  className="flex items-center justify-between gap-4 pb-1.5 border-b"
+                  style={{ borderColor: hexToRgba(theme.textPrimary, 0.08) }}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className="font-sans font-semibold tracking-wider uppercase whitespace-nowrap"
+                      style={{ color: theme.textMuted, fontSize: `${Math.round(13 * fScale)}px` }}
+                    >
+                      Top-Prozesse
                     </span>
-                    <span className="whitespace-nowrap" style={{ color: theme.gaugeAccent, fontSize: `${Math.round(18 * fScale)}px` }}>
-                      {proc.cpuPct.toFixed(1)}%
-                    </span>
-                    <span className="whitespace-nowrap" style={{ color: theme.textMuted, fontSize: `${Math.round(17 * fScale)}px` }}>
-                      {proc.ramMb >= 1024 ? `${(proc.ramMb / 1024).toFixed(1)} GB` : `${Math.round(proc.ramMb)} MB`}
+                    <span
+                      className="font-mono whitespace-nowrap"
+                      style={{ color: theme.gaugeAccent, fontSize: `${Math.round(12 * fScale)}px` }}
+                    >
+                      Sortiert nach {sortBy === 'ram' ? 'RAM' : 'CPU-Last'}
                     </span>
                   </div>
-                ))}
+                  <span
+                    className="font-mono tabular-nums whitespace-nowrap"
+                    style={{ color: theme.textMuted, fontSize: `${Math.round(12 * fScale)}px` }}
+                  >
+                    Top {sortedProcs.length} · Live
+                  </span>
+                </div>
+
+                {useTwoCols ? (
+                  <div className="grid grid-cols-2 gap-x-10 gap-y-1">
+                    <div className="flex flex-col gap-1">
+                      {sortedProcs.slice(0, rowsPerCol).map((proc, i) => renderProcRow(proc, i))}
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      {sortedProcs.slice(rowsPerCol).map((proc, i) => renderProcRow(proc, rowsPerCol + i))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    {sortedProcs.map((proc, i) => renderProcRow(proc, i))}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
         </div>
       </div>

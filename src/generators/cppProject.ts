@@ -263,6 +263,8 @@ struct MonitorConfig {
     bool showFrametimeGraph = ${config.showFrametimeGraph !== false ? 'true' : 'false'};
     bool showFpsLow01 = ${config.showFpsLow01 !== false ? 'true' : 'false'};
     bool showTopProcesses = ${config.showTopProcesses ? 'true' : 'false'};
+    int topProcessesCount = ${Math.max(3, Math.min(8, config.topProcessesCount ?? 5))};
+    bool topProcessesSortRam = ${config.topProcessesSort === 'ram' ? 'true' : 'false'};
     bool swapTopRow = ${config.swapTopRow ? 'true' : 'false'};
     bool swapMidRow = ${config.swapMidRow ? 'true' : 'false'};
     std::string rowOrder = "${(config.rowOrder && config.rowOrder.length === 3 ? config.rowOrder : ['top', 'mid', 'bot']).join(',')}";
@@ -327,7 +329,11 @@ ${config.autoDetectHardware ? '' : drivesDefault}
     float fanCritRpm = ${config.fanCritRpm.toFixed(1)}f;
     bool tempAlertsEnabled = ${config.tempAlertsEnabled !== false ? 'true' : 'false'};
     bool tempAlertHighlight = ${config.tempAlertHighlight !== false ? 'true' : 'false'};
+    bool tempAlertPulse = ${config.tempAlertPulse !== false ? 'true' : 'false'};
     bool tempAlertToast = ${config.tempAlertToast !== false ? 'true' : 'false'};
+    bool tempAlertSound = ${config.tempAlertSound ? 'true' : 'false'};
+    float cpuTempLimitC = ${(config.cpuTempLimitC ?? config.tempCritC).toFixed(1)}f;
+    float gpuTempLimitC = ${(config.gpuTempLimitC ?? config.tempCritC).toFixed(1)}f;
 
     // Farben (aus dem Studio uebernommen)
     ColorRGB background  = {${hexToFloatRgb(config.theme.background)}};  // ${hexToUInt(config.theme.background)}
@@ -487,6 +493,8 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "show_frametime_graph") cfg.showFrametimeGraph = (val == "1" || val == "true");
                 else if (key == "show_fps_low01") cfg.showFpsLow01 = (val == "1" || val == "true");
                 else if (key == "show_top_processes") cfg.showTopProcesses = (val == "1" || val == "true");
+                else if (key == "top_processes_count") cfg.topProcessesCount = std::clamp(std::stoi(val), 3, 8);
+                else if (key == "top_processes_sort") cfg.topProcessesSortRam = (val == "ram" || val == "RAM");
                 else if (key == "bg_image_path") cfg.bgImagePath = Utf8ToWide(val);
                 else if (key == "bg_image_opacity") cfg.bgImageOpacity = std::clamp(std::stoi(val), 0, 100);
                 else if (key == "swap_top_row") cfg.swapTopRow = (val == "1" || val == "true");
@@ -535,7 +543,11 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "fan_crit_rpm") cfg.fanCritRpm = std::stof(val);
                 else if (key == "temp_alerts_enabled") cfg.tempAlertsEnabled = (val == "1" || val == "true");
                 else if (key == "temp_alert_highlight") cfg.tempAlertHighlight = (val == "1" || val == "true");
+                else if (key == "temp_alert_pulse") cfg.tempAlertPulse = (val == "1" || val == "true");
                 else if (key == "temp_alert_toast") cfg.tempAlertToast = (val == "1" || val == "true");
+                else if (key == "temp_alert_sound") cfg.tempAlertSound = (val == "1" || val == "true");
+                else if (key == "cpu_temp_limit_c") cfg.cpuTempLimitC = std::clamp(std::stof(val), 45.0f, 115.0f);
+                else if (key == "gpu_temp_limit_c") cfg.gpuTempLimitC = std::clamp(std::stof(val), 45.0f, 115.0f);
             } else if (section == "Colors") {
                 if (key == "background") cfg.background = ColorFromHex(val, cfg.background);
                 else if (key == "card_bg") cfg.cardBg = ColorFromHex(val, cfg.cardBg);
@@ -646,6 +658,8 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "show_frametime_graph=" << (cfg.showFrametimeGraph ? 1 : 0) << "\\n";
     file << "show_fps_low01=" << (cfg.showFpsLow01 ? 1 : 0) << "\\n";
     file << "show_top_processes=" << (cfg.showTopProcesses ? 1 : 0) << "\\n";
+    file << "top_processes_count=" << cfg.topProcessesCount << "\\n";
+    file << "top_processes_sort=" << (cfg.topProcessesSortRam ? "ram" : "cpu") << "\\n";
     file << "bg_image_path=" << WideToUtf8(cfg.bgImagePath) << "\\n";
     file << "bg_image_opacity=" << cfg.bgImageOpacity << "\\n";
     file << "swap_top_row=" << (cfg.swapTopRow ? 1 : 0) << "\\n";
@@ -689,7 +703,11 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "fan_crit_rpm=" << cfg.fanCritRpm << "\\n";
     file << "temp_alerts_enabled=" << (cfg.tempAlertsEnabled ? 1 : 0) << "\\n";
     file << "temp_alert_highlight=" << (cfg.tempAlertHighlight ? 1 : 0) << "\\n";
-    file << "temp_alert_toast=" << (cfg.tempAlertToast ? 1 : 0) << "\\n\\n";
+    file << "temp_alert_pulse=" << (cfg.tempAlertPulse ? 1 : 0) << "\\n";
+    file << "temp_alert_toast=" << (cfg.tempAlertToast ? 1 : 0) << "\\n";
+    file << "temp_alert_sound=" << (cfg.tempAlertSound ? 1 : 0) << "\\n";
+    file << "cpu_temp_limit_c=" << cfg.cpuTempLimitC << "\\n";
+    file << "gpu_temp_limit_c=" << cfg.gpuTempLimitC << "\\n\\n";
 
     file << "[Colors]\\n";
     file << "background=" << ColorToHex(cfg.background) << "\\n";
@@ -876,7 +894,7 @@ private:
     void InitEtwFps();
     void CloseEtwFps();
     bool SampleEtwFps(const MonitorConfig& cfg, float& outFps, float& outLow1, float& outLow01, float& outFrametimeMs);
-    void SampleTopProcesses(std::vector<ProcessMetric>& outProcs);
+    void SampleTopProcesses(const MonitorConfig& cfg, std::vector<ProcessMetric>& outProcs);
     bool SampleRtssFps(const MonitorConfig& cfg, float& outFps, float& outLow1);
     float SampleDwmFps(DWORD nowMs, int monitorHz, float gpuLoad);
     void SampleDxgiGpu(TelemetrySnapshot& out);
@@ -957,6 +975,8 @@ private:
 
     // Top-Prozesse Cache (alle 3 s aktualisiert)
     DWORD lastProcMs_ = 0;
+    int lastProcCount_ = 0;
+    bool lastProcSortRam_ = false;
     ULONGLONG prevProcSysTime_ = 0;
     std::unordered_map<DWORD, ULONGLONG> prevProcTime_;
     std::vector<ProcessMetric> cachedTopProcs_;
@@ -3089,13 +3109,20 @@ bool TelemetryCollector::SampleEtwFps(const MonitorConfig& cfg, float& outFps, f
     return etw_->Sample(cfg, outFps, outLow1, outLow01, outFrametimeMs);
 }
 
-void TelemetryCollector::SampleTopProcesses(std::vector<ProcessMetric>& outProcs) {
+void TelemetryCollector::SampleTopProcesses(const MonitorConfig& cfg, std::vector<ProcessMetric>& outProcs) {
+    int wantCount = std::clamp(cfg.topProcessesCount, 3, 8);
+    bool wantRam = cfg.topProcessesSortRam;
     DWORD nowMs = GetTickCount();
-    if (!cachedTopProcs_.empty() && (nowMs - lastProcMs_) < 3000u) {
+    if (!cachedTopProcs_.empty() &&
+        (nowMs - lastProcMs_) < 3000u &&
+        wantCount == lastProcCount_ &&
+        wantRam == lastProcSortRam_) {
         outProcs = cachedTopProcs_;
         return;
     }
     lastProcMs_ = nowMs;
+    lastProcCount_ = wantCount;
+    lastProcSortRam_ = wantRam;
 
     FILETIME ftNow{};
     GetSystemTimeAsFileTime(&ftNow);
@@ -3162,12 +3189,16 @@ void TelemetryCollector::SampleTopProcesses(std::vector<ProcessMetric>& outProcs
     CloseHandle(snap);
     prevProcTime_.swap(nextTimes);
 
-    std::sort(list.begin(), list.end(), [](const ProcessMetric& a, const ProcessMetric& b) {
+    std::sort(list.begin(), list.end(), [wantRam](const ProcessMetric& a, const ProcessMetric& b) {
+        if (wantRam) {
+            if (std::fabs(a.ramMb - b.ramMb) > 1.0f) return a.ramMb > b.ramMb;
+            return a.cpuPct > b.cpuPct;
+        }
         float sa = a.cpuPct * 80.0f + a.ramMb * 0.02f;
         float sb = b.cpuPct * 80.0f + b.ramMb * 0.02f;
         return sa > sb;
     });
-    if (list.size() > 3) list.resize(3);
+    if (list.size() > static_cast<size_t>(wantCount)) list.resize(static_cast<size_t>(wantCount));
     cachedTopProcs_ = list;
     outProcs = cachedTopProcs_;
 }
@@ -3754,7 +3785,7 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
     out.diagGpuBackend = nvmlReady_ ? L"NVML" : (adlReady_ ? L"ADL" : (out.hasLiveTempSensor ? L"LHM" : L"PDH/DXGI"));
 
     if (cfg.showTopProcesses) {
-        SampleTopProcesses(out.topProcesses);
+        SampleTopProcesses(cfg, out.topProcesses);
     } else {
         out.topProcesses.clear();
     }
@@ -5141,7 +5172,9 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
     const int botCount = (cfg.showRamCard ? 1 : 0) + (cfg.showNetworkCard ? 1 : 0) + (cfg.showStorageCard ? 1 : 0);
 
     const bool showProcBar = (cfg.showTopProcesses && !data.topProcesses.empty());
-    const float procBarH = showProcBar ? 54.0f : 0.0f;
+    size_t procVisCount = showProcBar ? std::min<size_t>(static_cast<size_t>(std::clamp(cfg.topProcessesCount, 3, 8)), data.topProcesses.size()) : 0;
+    size_t procRows = (procVisCount >= 5) ? ((procVisCount + 1) / 2) : procVisCount;
+    const float procBarH = showProcBar ? (52.0f + static_cast<float>(procRows) * 30.0f) : 0.0f;
     const float topH = (topCount > 0) ? 190.0f : 0.0f;
     const float botH = (botCount > 0) ? ((midCount == 0) ? (BASE_H - pad * 2.0f - (topCount > 0 ? topH + gap : 0.0f) - (showProcBar ? procBarH + gap : 0.0f)) : 256.0f) : 0.0f;
     const float innerW = BASE_W - pad * 2.0f;
@@ -5780,23 +5813,79 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
         }
     }
 
-    // Optionale Top-Prozesse Leiste unten
+    // Optionale Top-Prozesse Live-Liste unten (1- oder 2-spaltig mit CPU/RAM-Balken)
     if (showProcBar) {
         D2D1_RECT_F cProc = D2D1::RectF(pad, BASE_H - pad - procBarH, BASE_W - pad, BASE_H - pad);
         DrawCard(cProc, cfg);
-        DrawTextStr(L"TOP-PROZESSE", D2D1::RectF(cProc.left + 28.0f, cProc.top, cProc.left + 210.0f, cProc.bottom), fmtTiny_, cfg.textMuted);
-        size_t pCount = std::min<size_t>(3, data.topProcesses.size());
-        float slotW = (cProc.right - cProc.left - 240.0f) / 3.0f;
+
+        size_t pCount = std::min<size_t>(static_cast<size_t>(std::clamp(cfg.topProcessesCount, 3, 8)), data.topProcesses.size());
+        bool twoCols = (pCount >= 5);
+        size_t rowsPerCol = twoCols ? ((pCount + 1) / 2) : pCount;
+
+        // Kopfzeile
+        DrawTextStr(L"TOP-PROZESSE", D2D1::RectF(cProc.left + 28.0f, cProc.top + 10.0f, cProc.left + 220.0f, cProc.top + 32.0f), fmtTiny_, cfg.textMuted);
+        DrawTextStr(cfg.topProcessesSortRam ? L"Sortiert nach RAM" : L"Sortiert nach CPU-Last",
+                    D2D1::RectF(cProc.left + 190.0f, cProc.top + 10.0f, cProc.left + 460.0f, cProc.top + 32.0f), fmtTiny_, cfg.gaugeAccent);
+        swprintf_s(buf, L"Top %zu · Live", pCount);
+        DrawTextStr(buf, D2D1::RectF(cProc.right - 220.0f, cProc.top + 10.0f, cProc.right - 28.0f, cProc.top + 32.0f), fmtTinyRight_, cfg.textMuted);
+
+        brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
+        target_->DrawLine(D2D1::Point2F(cProc.left + 28.0f, cProc.top + 36.0f), D2D1::Point2F(cProc.right - 28.0f, cProc.top + 36.0f), brush_, 1.0f);
+
+        float maxCpu = 15.0f;
+        float maxRam = 512.0f;
+        for (size_t i = 0; i < pCount; ++i) {
+            maxCpu = std::max(maxCpu, data.topProcesses[i].cpuPct);
+            maxRam = std::max(maxRam, data.topProcesses[i].ramMb);
+        }
+
+        float innerX = cProc.left + 28.0f;
+        float innerW = (cProc.right - cProc.left) - 56.0f;
+        float colGap = 40.0f;
+        float colW = twoCols ? ((innerW - colGap) * 0.5f) : innerW;
+        float rowStartY = cProc.top + 43.0f;
+        float rowH = 30.0f;
+
         for (size_t pi = 0; pi < pCount; ++pi) {
             const auto& pm = data.topProcesses[pi];
-            float sx0 = cProc.left + 220.0f + static_cast<float>(pi) * slotW;
-            if (pm.ramMb >= 1024.0f) {
-                swprintf_s(buf, L"%.1f%%  ·  %.1f GB", pm.cpuPct, pm.ramMb / 1024.0f);
-            } else {
-                swprintf_s(buf, L"%.1f%%  ·  %.0f MB", pm.cpuPct, pm.ramMb);
-            }
-            DrawTextStr(pm.name, D2D1::RectF(sx0, cProc.top, sx0 + slotW * 0.56f, cProc.bottom), fmtSmallBold_, cfg.textPrimary);
-            DrawTextStr(buf, D2D1::RectF(sx0 + slotW * 0.54f, cProc.top, sx0 + slotW - 18.0f, cProc.bottom), fmtTinyRight_, cfg.gaugeAccent);
+            size_t col = twoCols ? (pi / rowsPerCol) : 0;
+            size_t row = twoCols ? (pi % rowsPerCol) : pi;
+            float rx0 = innerX + static_cast<float>(col) * (colW + colGap);
+            float ry0 = rowStartY + static_cast<float>(row) * rowH;
+            float ryMid = ry0 + 13.0f;
+
+            swprintf_s(buf, L"#%zu", pi + 1);
+            DrawTextStr(buf, D2D1::RectF(rx0, ry0, rx0 + 34.0f, ry0 + 26.0f), fmtTiny_, cfg.textMuted);
+
+            float nameW = colW * 0.34f;
+            DrawTextStr(pm.name, D2D1::RectF(rx0 + 36.0f, ry0, rx0 + 36.0f + nameW, ry0 + 26.0f), fmtSmallBold_, cfg.textPrimary);
+
+            float barAreaX = rx0 + 44.0f + nameW;
+            float barAreaW = std::max(140.0f, colW - (44.0f + nameW));
+            float halfW = (barAreaW - 18.0f) * 0.5f;
+
+            // CPU-Balken + %
+            float cpuBarW = std::max(36.0f, halfW - 66.0f);
+            float cpuFrac = std::clamp(pm.cpuPct / maxCpu, 0.02f, 1.0f);
+            ColorRGB cpuCol = GetSemanticColor(cfg, pm.cpuPct, 25.0f, 50.0f);
+            brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
+            target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barAreaX, ryMid - 4.0f, barAreaX + cpuBarW, ryMid + 4.0f), 4.0f, 4.0f), brush_);
+            brush_->SetColor(ToD2D(cpuCol));
+            target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barAreaX, ryMid - 4.0f, barAreaX + cpuBarW * cpuFrac, ryMid + 4.0f), 4.0f, 4.0f), brush_);
+            swprintf_s(buf, L"%.1f%%", pm.cpuPct);
+            DrawTextStr(buf, D2D1::RectF(barAreaX + cpuBarW + 6.0f, ry0, barAreaX + halfW, ry0 + 26.0f), fmtTinyRight_, cpuCol);
+
+            // RAM-Balken + MB/GB
+            float ramX = barAreaX + halfW + 18.0f;
+            float ramBarW = std::max(36.0f, halfW - 76.0f);
+            float ramFrac = std::clamp(pm.ramMb / maxRam, 0.02f, 1.0f);
+            brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f));
+            target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ramX, ryMid - 4.0f, ramX + ramBarW, ryMid + 4.0f), 4.0f, 4.0f), brush_);
+            brush_->SetColor(ToD2D(cfg.barGood));
+            target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ramX, ryMid - 4.0f, ramX + ramBarW * ramFrac, ryMid + 4.0f), 4.0f, 4.0f), brush_);
+            if (pm.ramMb >= 1024.0f) swprintf_s(buf, L"%.1f GB", pm.ramMb / 1024.0f);
+            else swprintf_s(buf, L"%.0f MB", pm.ramMb);
+            DrawTextStr(buf, D2D1::RectF(ramX + ramBarW + 6.0f, ry0, ramX + halfW, ry0 + 26.0f), fmtTinyRight_, cfg.textMuted);
         }
     }
 
@@ -7565,6 +7654,8 @@ float SettingsWindow::RenderSensorsTab(float x, float y, float w) {
     sw(L"Laufwerkstemperaturen", &workingCfg_.showDriveTemps);
     sw(L"Speicher R/W MB/s", &workingCfg_.showDriveIo);
     sw(L"Top-Prozesse (CPU/RAM)", &workingCfg_.showTopProcesses);
+    DrawIntStepperRow(L"Anzahl Prozesse", &workingCfg_.topProcessesCount, 3, 8, 1, L"", x, y, w, 25); y += 38.0f;
+    sw(L"Prozesse nach RAM sortieren", &workingCfg_.topProcessesSortRam);
     y += 10.0f;
 
     DrawSectionTitle(L"Erkannte Laufwerke", x, y, w);
@@ -7648,15 +7739,19 @@ float SettingsWindow::RenderLimitsTab(float x, float y, float w) {
     DrawFloatStepperRow(L"Lüfter Warnung", &workingCfg_.fanWarnRpm, 300.0f, 8000.0f, 100.0f, L"%.0f RPM", x, y, w); y += 38.0f;
     DrawFloatStepperRow(L"Lüfter Kritisch", &workingCfg_.fanCritRpm, 500.0f, 10000.0f, 100.0f, L"%.0f RPM", x, y, w); y += 48.0f;
 
-    DrawSectionTitle(L"Temperatur-Warnungen", x, y, w);
+    DrawSectionTitle(L"Audio- & visuelle Alarme", x, y, w);
     y += 26.0f;
+    DrawFloatStepperRow(L"CPU-Alarmlimit", &workingCfg_.cpuTempLimitC, 45.0f, 115.0f, 1.0f, L"%.0f °C", x, y, w); y += 38.0f;
+    DrawFloatStepperRow(L"GPU-Alarmlimit", &workingCfg_.gpuTempLimitC, 45.0f, 115.0f, 1.0f, L"%.0f °C", x, y, w); y += 38.0f;
     auto swLim = [&](const wchar_t* lbl, bool* ptr) {
         DrawSwitchRow(lbl, ptr, x, y, w, IsHovered(D2D1::RectF(x, y, x + w, y + 34.0f), true));
         y += 35.0f;
     };
-    swLim(L"Warnungen aktiv", &workingCfg_.tempAlertsEnabled);
+    swLim(L"Alarme aktiv", &workingCfg_.tempAlertsEnabled);
     swLim(L"Rahmen hervorheben", &workingCfg_.tempAlertHighlight);
+    swLim(L"Visuelles Pulsieren", &workingCfg_.tempAlertPulse);
     swLim(L"Tray-Meldung (Kritisch)", &workingCfg_.tempAlertToast);
+    swLim(L"Akustischer Alarm (Warnton)", &workingCfg_.tempAlertSound);
     y += 12.0f;
 
     DrawSectionTitle(L"Geometrie & Typografie", x, y, w);
@@ -8693,23 +8788,32 @@ namespace {
     }
 
     void MaybeShowTempAlert(const TelemetrySnapshot& snap) {
-        if (!g_trayAdded || !g_cfg.tempAlertsEnabled || !g_cfg.tempAlertToast) return;
-        bool cpuCrit = (snap.cpuTempC >= g_cfg.tempCritC);
-        bool gpuCrit = (snap.gpuTempC >= g_cfg.tempCritC || snap.gpuHotspotC >= g_cfg.tempCritC + 12.0f);
+        if (!g_cfg.tempAlertsEnabled) return;
+        bool cpuCrit = (snap.cpuTempC >= g_cfg.cpuTempLimitC);
+        bool gpuCrit = (snap.gpuTempC >= g_cfg.gpuTempLimitC || snap.gpuHotspotC >= g_cfg.gpuTempLimitC + 12.0f);
         if (!cpuCrit && !gpuCrit) return;
         ULONGLONG now = GetTickCount64();
+
+        // Akustischer Alarm (nicht-blockierender Windows-Warnton, 15s Cooldown)
+        static ULONGLONG s_lastSoundMs = 0;
+        if (g_cfg.tempAlertSound && (s_lastSoundMs == 0 || (now - s_lastSoundMs) >= 15000ULL)) {
+            s_lastSoundMs = now;
+            MessageBeep(MB_ICONWARNING);
+        }
+
+        if (!g_trayAdded || !g_cfg.tempAlertToast) return;
         if (g_lastAlertMs != 0 && (now - g_lastAlertMs) < 60000ULL) return;
         g_lastAlertMs = now;
 
         wchar_t msg[256] = {};
         if (cpuCrit && gpuCrit) {
-            swprintf_s(msg, L"CPU: %.0f°C · GPU: %.0f°C (Hotspot %.0f°C)", snap.cpuTempC, snap.gpuTempC, snap.gpuHotspotC);
+            swprintf_s(msg, L"CPU: %.0f°C (Limit %.0f°C) · GPU: %.0f°C (Limit %.0f°C)", snap.cpuTempC, g_cfg.cpuTempLimitC, snap.gpuTempC, g_cfg.gpuTempLimitC);
         } else if (cpuCrit) {
-            swprintf_s(msg, L"CPU hat %.0f°C erreicht (Grenzwert %.0f°C)", snap.cpuTempC, g_cfg.tempCritC);
+            swprintf_s(msg, L"CPU hat %.0f°C erreicht (Limit %.0f°C)", snap.cpuTempC, g_cfg.cpuTempLimitC);
         } else {
-            swprintf_s(msg, L"GPU hat %.0f°C erreicht (Hotspot %.0f°C)", snap.gpuTempC, snap.gpuHotspotC);
+            swprintf_s(msg, L"GPU hat %.0f°C erreicht (Limit %.0f°C · HS %.0f°C)", snap.gpuTempC, g_cfg.gpuTempLimitC, snap.gpuHotspotC);
         }
-        ShowTrayBalloon(L"PC Monitor Studio — Temperatur-Warnung", msg, NIIF_WARNING);
+        ShowTrayBalloon(L"PC Monitor Studio — Temperatur-Alarm", msg, NIIF_WARNING);
     }
 
     void MaybeAutoGameProfile(const TelemetrySnapshot& snap) {
