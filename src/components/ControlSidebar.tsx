@@ -795,6 +795,22 @@ export function ControlSidebar({
                 />
               </label>
 
+              <label className="block">
+                <div className="flex justify-between text-[11px] mb-1">
+                  <span className="text-zinc-400">Ping-Intervall</span>
+                  <span className="font-mono text-zinc-200 tabular-nums">{config.pingIntervalSec ?? 30} s</span>
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={300}
+                  step={5}
+                  value={config.pingIntervalSec ?? 30}
+                  onChange={(e) => update('pingIntervalSec', Number(e.target.value))}
+                  className="w-full"
+                />
+              </label>
+
               <div className="space-y-2 pt-1">
                 <ToggleRow label="Rahmenloses Fenster" checked={config.borderless} onChange={(v) => update('borderless', v)} />
                 <ToggleRow label="Immer im Vordergrund (F12)" checked={config.alwaysOnTop} onChange={(v) => update('alwaysOnTop', v)} />
@@ -809,8 +825,10 @@ export function ControlSidebar({
                 <ToggleRow label="Position & Monitor merken" checked={config.rememberPosition} onChange={(v) => update('rememberPosition', v)} />
                 <ToggleRow label="System-Tray-Icon aktivieren" checked={config.enableTrayIcon} onChange={(v) => update('enableTrayIcon', v)} />
                 <ToggleRow label="Beim Schließen in Tray" checked={config.closeToTray} onChange={(v) => update('closeToTray', v)} />
+                <ToggleRow label="Aus Taskleiste ausblenden (nur Tray)" checked={config.hideFromTaskbar !== false} onChange={(v) => update('hideFromTaskbar', v)} />
                 <ToggleRow label="Autostart mit Windows" checked={config.autostartWindows} onChange={(v) => update('autostartWindows', v)} />
                 <ToggleRow label="Als Admin starten (SATA-Temps)" checked={config.requireAdmin} onChange={(v) => update('requireAdmin', v)} />
+                <ToggleRow label="FPS nur in Spielen (Chrome & Apps aus)" checked={config.fpsGamesOnly !== false} onChange={(v) => update('fpsGamesOnly', v)} />
                 <ToggleRow label="Click-Through-Overlay (F8)" checked={Boolean(config.clickThrough)} onChange={(v) => update('clickThrough', v)} />
                 <ToggleRow label="Auto-Profil bei Spielstart (C++)" checked={Boolean(config.autoGameProfile)} onChange={(v) => update('autoGameProfile', v)} />
                 {config.autoGameProfile && (
@@ -890,7 +908,7 @@ export function ControlSidebar({
               <ToggleRow label="Lüfter (RPM)" checked={config.showCpuFan} onChange={(v) => update('showCpuFan', v)} />
               <ToggleRow label="Temp-Verlauf (Diagramm)" checked={config.showTempSparkline} onChange={(v) => update('showTempSparkline', v)} />
               <ToggleRow label="Max-Wert (Peak)" checked={config.showPeakValues} onChange={(v) => update('showPeakValues', v)} />
-              <ToggleRow label="Spannung (V)" checked={config.showVoltages !== false} onChange={(v) => update('showVoltages', v)} />
+              <ToggleRow label="Spannung (V)" checked={config.showVoltages === true} onChange={(v) => update('showVoltages', v)} />
             </SensorGroup>
 
             <SensorGroup
@@ -902,7 +920,7 @@ export function ControlSidebar({
               <ToggleRow label="Temperatur (°C)" checked={config.showGpuTemp} onChange={(v) => update('showGpuTemp', v)} />
               <ToggleRow label="Takt (MHz)" checked={config.showGpuClock} onChange={(v) => update('showGpuClock', v)} />
               <ToggleRow label="VRAM-Takt (MHz)" checked={config.showMemClock !== false} onChange={(v) => update('showMemClock', v)} />
-              <ToggleRow label="Spannung (V)" checked={config.showVoltages !== false} onChange={(v) => update('showVoltages', v)} />
+              <ToggleRow label="Spannung (V)" checked={config.showVoltages === true} onChange={(v) => update('showVoltages', v)} />
               <ToggleRow label="Lüfter (RPM)" checked={config.showGpuFan} onChange={(v) => update('showGpuFan', v)} />
               <ToggleRow label="Lüfter % & Zero-RPM" checked={config.showGpuFanPct} onChange={(v) => update('showGpuFanPct', v)} />
               <ToggleRow label="VRAM-Balken" checked={config.showVramBar} onChange={(v) => update('showVramBar', v)} />
@@ -1255,60 +1273,115 @@ export function ControlSidebar({
             </div>
 
             <div className="pt-3 border-t border-zinc-800/80 space-y-3">
-              <h3 className="text-xs font-semibold text-zinc-200">Transparenz & Hintergrundbild</h3>
-              <SliderRow
-                label="Fenster-Deckkraft"
-                value={config.windowOpacity ?? 100}
-                min={35}
-                max={100}
-                unit="%"
-                onChange={(v) => update('windowOpacity', v)}
-              />
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-zinc-400">Eigenes Bild (Vorschau)</span>
-                  <div className="flex items-center gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-200">Transparenz &amp; Deckkraft</h3>
+                <span className="text-[10px] font-mono tabular-nums text-zinc-500">
+                  {config.bgOpacity ?? 100}% / {config.windowOpacity ?? 100}%
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <SliderRow
+                  label="Hintergrund-Deckkraft"
+                  value={config.bgOpacity ?? 100}
+                  min={0}
+                  max={100}
+                  unit="%"
+                  onChange={(v) => update('bgOpacity', v)}
+                />
+                <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                  <span>Transparenz: {100 - (config.bgOpacity ?? 100)} %</span>
+                  <span>Nur Hintergrund &amp; Karten</span>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <SliderRow
+                  label="Panel-Deckkraft (gesamt)"
+                  value={config.windowOpacity ?? 100}
+                  min={20}
+                  max={100}
+                  unit="%"
+                  onChange={(v) => update('windowOpacity', v)}
+                />
+                <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                  <span>Transparenz: {100 - (config.windowOpacity ?? 100)} %</span>
+                  <span>Gesamtes Monitor-Panel</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  { label: 'Voll', bg: 100, win: 100 },
+                  { label: 'Glas', bg: 75, win: 96 },
+                  { label: 'Halb', bg: 50, win: 85 },
+                  { label: 'Overlay', bg: 25, win: 75 },
+                ].map((preset) => {
+                  const active = (config.bgOpacity ?? 100) === preset.bg && (config.windowOpacity ?? 100) === preset.win;
+                  return (
                     <button
+                      key={preset.label}
                       type="button"
-                      onClick={() => bgFileInputRef.current?.click()}
-                      className="px-2 py-1 text-[10px] font-medium rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition-colors"
+                      onClick={() => onChange({ ...config, bgOpacity: preset.bg, windowOpacity: preset.win })}
+                      className={`py-1 px-1.5 text-[10px] font-medium rounded border transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                      }`}
                     >
-                      Bild wählen
+                      {preset.label}
                     </button>
-                    {(config.bgImageDataUrl || config.bgImagePath) && (
+                  );
+                })}
+              </div>
+
+              <div className="pt-2 border-t border-zinc-800/60 space-y-2.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-zinc-400">Eigenes Bild (Vorschau)</span>
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => onChange({ ...config, bgImageDataUrl: '', bgImagePath: '' })}
-                        className="px-2 py-1 text-[10px] font-medium rounded border border-zinc-800 bg-zinc-950 hover:bg-zinc-800 text-zinc-400 hover:text-red-300 transition-colors"
+                        onClick={() => bgFileInputRef.current?.click()}
+                        className="px-2 py-1 text-[10px] font-medium rounded border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition-colors"
                       >
-                        Löschen
+                        Bild wählen
                       </button>
-                    )}
+                      {(config.bgImageDataUrl || config.bgImagePath) && (
+                        <button
+                          type="button"
+                          onClick={() => onChange({ ...config, bgImageDataUrl: '', bgImagePath: '' })}
+                          className="px-2 py-1 text-[10px] font-medium rounded border border-zinc-800 bg-zinc-950 hover:bg-zinc-800 text-zinc-400 hover:text-red-300 transition-colors"
+                        >
+                          Löschen
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  <input
+                    ref={bgFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/bmp"
+                    className="hidden"
+                    onChange={(e) => handlePickBgImage(e.target.files?.[0])}
+                  />
+                  <input
+                    type="text"
+                    value={config.bgImagePath ?? ''}
+                    onChange={(e) => update('bgImagePath', e.target.value)}
+                    placeholder="Windows-Pfad z.B. C:\Bilder\wall.png"
+                    className="w-full px-2 py-1 text-[11px] font-mono bg-zinc-950 border border-zinc-800 rounded text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500"
+                  />
                 </div>
-                <input
-                  ref={bgFileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/bmp"
-                  className="hidden"
-                  onChange={(e) => handlePickBgImage(e.target.files?.[0])}
-                />
-                <input
-                  type="text"
-                  value={config.bgImagePath ?? ''}
-                  onChange={(e) => update('bgImagePath', e.target.value)}
-                  placeholder="Windows-Pfad z.B. C:\Bilder\wall.png"
-                  className="w-full px-2 py-1 text-[11px] font-mono bg-zinc-950 border border-zinc-800 rounded text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500"
+                <SliderRow
+                  label="Bild-Deckkraft"
+                  value={config.bgImageOpacity ?? 35}
+                  min={0}
+                  max={100}
+                  unit="%"
+                  onChange={(v) => update('bgImageOpacity', v)}
                 />
               </div>
-              <SliderRow
-                label="Bild-Deckkraft"
-                value={config.bgImageOpacity ?? 35}
-                min={0}
-                max={100}
-                unit="%"
-                onChange={(v) => update('bgImageOpacity', v)}
-              />
             </div>
 
             <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
-import { Circle, Download, FolderArchive, Maximize2, PanelRightClose, PanelRightOpen, Square } from 'lucide-react';
+import { Circle, Download, FolderArchive, Maximize2, PanelRightClose, PanelRightOpen, Square, TrendingUp } from 'lucide-react';
 import { CodeExplorer } from './components/CodeExplorer';
 import { ControlSidebar, type SidebarTabId } from './components/ControlSidebar';
 import { GuideView } from './components/GuideView';
 import { SensorPanel } from './components/SensorPanel';
+import { TempHistoryView } from './components/TempHistoryView';
 import { DEFAULT_CONFIG, PROFILE_BASELINES, QUICK_PROFILES, SCREENSHOT_TELEMETRY, applyQuickProfile } from './data/defaults';
 import { generateCppProject } from './generators/cppProject';
-import type { ActiveView, MonitorConfig, QuickProfileId, SimProfile, TelemetryData } from './types/monitor';
+import type { ActiveView, MonitorConfig, QuickProfileId, SimProfile, TelemetryData, TempHistorySample } from './types/monitor';
 
 interface BenchRow {
   ts: string;
@@ -45,11 +46,46 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+const MAX_TEMP_HISTORY_SAMPLES = 360;
+
+function seedTempHistory(base: TelemetryData, stepMs: number): TempHistorySample[] {
+  const cpuHist = base.cpuTempHistory?.length ? base.cpuTempHistory : [base.cpuTempC];
+  const gpuHist = base.gpuTempHistory?.length ? base.gpuTempHistory : [base.gpuTempC];
+  const count = 72;
+  const now = Date.now();
+  const safeStep = Math.max(1000, stepMs);
+  const out: TempHistorySample[] = [];
+  for (let i = 0; i < count; i++) {
+    const t = i / Math.max(1, count - 1);
+    const ci = Math.min(cpuHist.length - 1, Math.floor(t * (cpuHist.length - 1)));
+    const gi = Math.min(gpuHist.length - 1, Math.floor(t * (gpuHist.length - 1)));
+    const wave = Math.sin(i * 0.35) * 1.4 + Math.cos(i * 0.17) * 0.9;
+    const cpuTempC = clamp(cpuHist[ci] + wave, 30, 96);
+    const gpuTempC = clamp(gpuHist[gi] + wave * 0.75, 32, 92);
+    const gpuHotspotC = clamp(gpuTempC + 8 + Math.abs(Math.sin(i * 0.25)) * 6, gpuTempC + 4, 106);
+    const cpuLoad = clamp(base.cpuLoad + Math.sin(i * 0.35) * 12, 4, 98);
+    const gpuLoad = clamp(base.gpuLoad + Math.cos(i * 0.28) * 10, 4, 100);
+    out.push({
+      ts: now - (count - 1 - i) * safeStep,
+      cpuTempC,
+      gpuTempC,
+      gpuHotspotC,
+      cpuLoad,
+      gpuLoad,
+    });
+  }
+  return out;
+}
+
 export default function App() {
   const [config, setConfig] = useState<MonitorConfig>(() => loadSavedConfig());
   const [activeView, setActiveView] = useState<ActiveView>('preview');
+  const [previewMode, setPreviewMode] = useState<'panel' | 'temps'>('panel');
   const [simProfile, setSimProfile] = useState<SimProfile>('live');
   const [telemetry, setTelemetry] = useState<TelemetryData>(PROFILE_BASELINES.gaming);
+  const [tempHistory, setTempHistory] = useState<TempHistorySample[]>(() =>
+    seedTempHistory(PROFILE_BASELINES.gaming, 1000)
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<SidebarTabId>('design');
@@ -74,42 +110,77 @@ export default function App() {
   // Sync static profiles or animate dynamic live mode
   useEffect(() => {
     if (simProfile === 'screenshot') {
-      setTelemetry({
+      const next = {
         ...SCREENSHOT_TELEMETRY,
         driveUsage: config.drives.map((d) => d.usedPercent),
-      });
+      };
+      setTelemetry(next);
+      setTempHistory(seedTempHistory(next, Math.max(350, config.refreshMs)));
       return;
     }
 
     if (simProfile !== 'live') {
       const base = PROFILE_BASELINES[simProfile];
-      setTelemetry({
+      const next = {
         ...base,
         driveUsage: config.drives.map((d) => d.usedPercent),
-      });
+      };
+      setTelemetry(next);
+      setTempHistory(seedTempHistory(next, Math.max(350, config.refreshMs)));
       return;
     }
 
     let phase = 0;
     const interval = window.setInterval(() => {
       phase += 0.35;
-      setTelemetry((prev) => {
-        const cpuLoad = clamp(32 + Math.sin(phase * 0.7) * 26 + (Math.random() - 0.5) * 8, 4, 98);
-        const gpuLoad = clamp(54 + Math.cos(phase * 0.5) * 34 + (Math.random() - 0.5) * 10, 8, 100);
-        const cpuTempC = clamp(42 + cpuLoad * 0.43 + (Math.random() - 0.5) * 2, 36, 92);
-        const gpuTempC = clamp(45 + gpuLoad * 0.34 + (Math.random() - 0.5) * 2, 39, 88);
-        const gpuFanRpm = gpuTempC > 52 ? ((gpuTempC - 48) / 40) * config.gpuMaxFanRpm : 0;
-        const gpuFanPct = Math.round((gpuFanRpm / Math.max(1, config.gpuMaxFanRpm)) * 100);
-        const fps = gpuLoad > 35 ? clamp(60 + gpuLoad * 0.88 + (Math.random() - 0.5) * 12, 30, config.monitorRefreshHz) : 0;
-        const frametimeMs = fps > 0 ? clamp(1000 / fps + (Math.random() - 0.5) * 0.8, 1.0, 120.0) : 0;
-        const nextFrametimeHistory = [...(prev.frametimeHistory ?? new Array(36).fill(0)).slice(1), frametimeMs];
-        const ramLoad = clamp(38 + Math.sin(phase * 0.25) * 14 + (Math.random() - 0.5) * 2, 24, 92);
-        const ramUsedMb = Math.round((config.ramTotalMb * ramLoad) / 100);
-        const down = clamp(120 + Math.abs(Math.sin(phase * 0.9)) * 2800 + Math.random() * 420, 0.2, 65000);
-        const up = clamp(18 + Math.abs(Math.cos(phase * 0.8)) * 420 + Math.random() * 65, 0.1, 15000);
-        const diskReadMbs = clamp(8 + Math.abs(Math.sin(phase * 0.6)) * 180 + Math.random() * 25, 0.1, 950);
-        const diskWriteMbs = clamp(2 + Math.abs(Math.cos(phase * 0.4)) * 65 + Math.random() * 12, 0.1, 450);
+      const cpuLoad = clamp(32 + Math.sin(phase * 0.7) * 26 + (Math.random() - 0.5) * 8, 4, 98);
+      const gpuLoad = clamp(54 + Math.cos(phase * 0.5) * 34 + (Math.random() - 0.5) * 10, 8, 100);
+      const cpuTempC = clamp(42 + cpuLoad * 0.43 + (Math.random() - 0.5) * 2, 36, 92);
+      const gpuTempC = clamp(45 + gpuLoad * 0.34 + (Math.random() - 0.5) * 2, 39, 88);
+      const nextHotspotC = gpuTempC + 8 + Math.random() * 6;
+      const sampleTs = Date.now();
+      const gpuFanRpm = gpuTempC > 52 ? ((gpuTempC - 48) / 40) * config.gpuMaxFanRpm : 0;
+      const gpuFanPct = Math.round((gpuFanRpm / Math.max(1, config.gpuMaxFanRpm)) * 100);
+      const fps = gpuLoad > 35 ? clamp(60 + gpuLoad * 0.88 + (Math.random() - 0.5) * 12, 30, config.monitorRefreshHz) : 0;
+      const frametimeMs = fps > 0 ? clamp(1000 / fps + (Math.random() - 0.5) * 0.8, 1.0, 120.0) : 0;
+      const ramLoad = clamp(38 + Math.sin(phase * 0.25) * 14 + (Math.random() - 0.5) * 2, 24, 92);
+      const ramUsedMb = Math.round((config.ramTotalMb * ramLoad) / 100);
+      const down = clamp(120 + Math.abs(Math.sin(phase * 0.9)) * 2800 + Math.random() * 420, 0.2, 65000);
+      const up = clamp(18 + Math.abs(Math.cos(phase * 0.8)) * 420 + Math.random() * 65, 0.1, 15000);
+      const diskReadMbs = clamp(8 + Math.abs(Math.sin(phase * 0.6)) * 180 + Math.random() * 25, 0.1, 950);
+      const diskWriteMbs = clamp(2 + Math.abs(Math.cos(phase * 0.4)) * 65 + Math.random() * 12, 0.1, 450);
+      const fpsLow1 = fps > 0 ? Math.max(15, fps - 16 - Math.random() * 8) : 0;
+      const fpsLow01 = fpsLow1 > 0 ? Math.max(10, fpsLow1 - 12 - Math.random() * 9) : 0;
+      const cpuVoltageV = clamp(1.08 + (cpuLoad / 100) * 0.24 + (Math.random() - 0.5) * 0.02, 0.95, 1.42);
+      const gpuMemClockMhz = Math.round(clamp(1200 + (gpuLoad / 100) * 1400 + (Math.random() - 0.5) * 20, 800, 2800));
+      const gpuVoltageV = clamp(0.84 + (gpuLoad / 100) * 0.28 + (Math.random() - 0.5) * 0.015, 0.75, 1.2);
+      const netPingMs = clamp(12 + Math.random() * 14, 8, 60);
+      const netPingLocalMs = Math.round(clamp(1 + Math.random() * 2, 1, 5));
+      const netPingCfMs = Math.round(clamp(11 + Math.random() * 12, 8, 55));
+      const netPingGoogleMs = Math.round(clamp(16 + Math.random() * 14, 12, 65));
+      const topProcesses = [
+        { name: fps > 20 ? 'Cyberpunk2077.exe' : 'System', cpuPct: Number((cpuLoad * 0.68).toFixed(1)), ramMb: Math.round(ramUsedMb * 0.52) },
+        { name: 'Discord.exe', cpuPct: Number(clamp(cpuLoad * 0.08 + 1.1, 0.4, 12).toFixed(1)), ramMb: 840 },
+        { name: 'chrome.exe', cpuPct: Number(clamp(cpuLoad * 0.06 + 0.8, 0.3, 18).toFixed(1)), ramMb: 1580 },
+      ];
 
+      setTempHistory((hist) => {
+        const entry: TempHistorySample = {
+          ts: sampleTs,
+          cpuTempC,
+          gpuTempC,
+          gpuHotspotC: nextHotspotC,
+          cpuLoad,
+          gpuLoad,
+        };
+        const updated = [...hist, entry];
+        return updated.length > MAX_TEMP_HISTORY_SAMPLES
+          ? updated.slice(updated.length - MAX_TEMP_HISTORY_SAMPLES)
+          : updated;
+      });
+
+      setTelemetry((prev) => {
+        const nextFrametimeHistory = [...(prev.frametimeHistory ?? new Array(36).fill(0)).slice(1), frametimeMs];
         const nextFpsHistory = [...prev.fpsHistory.slice(1), fps];
         const nextCpuTempHistory = [...(prev.cpuTempHistory ?? new Array(16).fill(cpuTempC)).slice(1), cpuTempC];
         const nextGpuTempHistory = [...(prev.gpuTempHistory ?? new Array(16).fill(gpuTempC)).slice(1), gpuTempC];
@@ -118,13 +189,6 @@ export default function App() {
         const fpsAvg = nonZeroFps.length
           ? nonZeroFps.reduce((sum, v) => sum + v, 0) / nonZeroFps.length
           : 0;
-        const fpsLow1 = fps > 0 ? Math.max(15, fps - 16 - Math.random() * 8) : 0;
-        const fpsLow01 = fpsLow1 > 0 ? Math.max(10, fpsLow1 - 12 - Math.random() * 9) : 0;
-        const topProcesses = [
-          { name: fps > 20 ? 'Cyberpunk2077.exe' : 'System', cpuPct: Number((cpuLoad * 0.68).toFixed(1)), ramMb: Math.round(ramUsedMb * 0.52) },
-          { name: 'Discord.exe', cpuPct: Number(clamp(cpuLoad * 0.08 + 1.1, 0.4, 12).toFixed(1)), ramMb: 840 },
-          { name: 'chrome.exe', cpuPct: Number(clamp(cpuLoad * 0.06 + 0.8, 0.3, 18).toFixed(1)), ramMb: 1580 },
-        ];
 
         return {
           ...prev,
@@ -134,18 +198,18 @@ export default function App() {
           cpuPeakTempC: Math.max(prev.cpuPeakTempC, cpuTempC),
           cpuTempHistory: nextCpuTempHistory,
           cpuClockMhz: 3800 + (cpuLoad / 100) * (config.cpuMaxClockMhz - 3800),
-          cpuVoltageV: clamp(1.08 + (cpuLoad / 100) * 0.24 + (Math.random() - 0.5) * 0.02, 0.95, 1.42),
+          cpuVoltageV,
           cpuFanRpm: 1050 + (cpuLoad / 100) * (config.cpuMaxFanRpm - 1050),
 
           gpuLoad,
           gpuPowerW: 32 + (gpuLoad / 100) * (config.gpuTdpW - 32),
           gpuTempC,
-          gpuHotspotC: gpuTempC + 8 + Math.random() * 6,
+          gpuHotspotC: nextHotspotC,
           gpuPeakTempC: Math.max(prev.gpuPeakTempC, gpuTempC),
           gpuTempHistory: nextGpuTempHistory,
           gpuClockMhz: 680 + (gpuLoad / 100) * (config.gpuMaxClockMhz - 680),
-          gpuMemClockMhz: Math.round(clamp(1200 + (gpuLoad / 100) * 1400 + (Math.random() - 0.5) * 20, 800, 2800)),
-          gpuVoltageV: clamp(0.84 + (gpuLoad / 100) * 0.28 + (Math.random() - 0.5) * 0.015, 0.75, 1.2),
+          gpuMemClockMhz,
+          gpuVoltageV,
           gpuFanRpm,
           gpuFanPct,
           gpuVramUsedMb: clamp(2200 + (gpuLoad / 100) * (config.gpuVramTotalMb * 0.68), 1100, config.gpuVramTotalMb),
@@ -166,7 +230,11 @@ export default function App() {
           boardTempC: clamp(30 + cpuLoad * 0.14, 28, 52),
           netDownKbs: down,
           netUpKbs: up,
-          netPingMs: clamp(12 + Math.random() * 14, 8, 60),
+          netPingMs,
+          netPingLocalMs,
+          netPingCfMs,
+          netPingGoogleMs,
+          publicIp: prev.publicIp ?? '212.67.230.208',
           netHistoryDown: [...prev.netHistoryDown.slice(1), down],
           netHistoryUp: [...prev.netHistoryUp.slice(1), up],
           diskReadMbs,
@@ -258,7 +326,7 @@ export default function App() {
     try {
       const zip = new JSZip();
       for (const file of generatedFiles) {
-        zip.file(file.path, file.content);
+        zip.file(file.path, file.binaryData ?? file.content);
       }
       const blob = await zip.generateAsync({ type: 'blob' });
       const url = URL.createObjectURL(blob);
@@ -276,6 +344,7 @@ export default function App() {
     setConfig(DEFAULT_CONFIG);
     setSimProfile('live');
     setTelemetry(PROFILE_BASELINES.gaming);
+    setTempHistory(seedTempHistory(PROFILE_BASELINES.gaming, Math.max(350, DEFAULT_CONFIG.refreshMs)));
     localStorage.removeItem(STORAGE_KEY);
   }, []);
 
@@ -404,7 +473,23 @@ export default function App() {
                   </button>
                 )}
                 <button
-                  onClick={() => setIsFullscreen(true)}
+                  type="button"
+                  onClick={() => setPreviewMode((m) => (m === 'temps' ? 'panel' : 'temps'))}
+                  title="Detaillierten CPU/GPU-Temperaturverlauf umschalten"
+                  className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium border rounded transition-colors whitespace-nowrap ${
+                    previewMode === 'temps'
+                      ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
+                      : 'text-slate-300 hover:text-slate-100 bg-slate-900/80 hover:bg-slate-800 border-slate-800'
+                  }`}
+                >
+                  <TrendingUp size={13} />
+                  <span className="hidden sm:inline">Temp-Verlauf</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setPreviewMode('panel');
+                    setIsFullscreen(true);
+                  }}
                   className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-slate-100 bg-slate-900/80 hover:bg-slate-800 border border-slate-800 rounded transition-colors whitespace-nowrap"
                 >
                   <Maximize2 size={13} />
@@ -423,19 +508,30 @@ export default function App() {
 
             {/* Panel Viewport */}
             <div className="flex-1 min-h-[340px] lg:min-h-0 p-4 sm:p-5 flex items-center justify-center overflow-hidden">
-              <SensorPanel
-                config={config}
-                telemetry={telemetry}
-                isFullscreen={isFullscreen}
-                isBenchmarking={isBenchmarking}
-                onExitFullscreen={() => setIsFullscreen(false)}
-                onConfigChange={setConfig}
-                onOpenSettings={() => {
-                  if (isFullscreen) setIsFullscreen(false);
-                  setSidebarTab('design');
-                  setShowSidebar(true);
-                }}
-              />
+              {previewMode === 'temps' && !isFullscreen ? (
+                <TempHistoryView
+                  config={config}
+                  samples={tempHistory}
+                  isLive={simProfile === 'live'}
+                  onBack={() => setPreviewMode('panel')}
+                  onClear={() => setTempHistory([])}
+                />
+              ) : (
+                <SensorPanel
+                  config={config}
+                  telemetry={telemetry}
+                  isFullscreen={isFullscreen}
+                  isBenchmarking={isBenchmarking}
+                  onExitFullscreen={() => setIsFullscreen(false)}
+                  onOpenTempHistory={() => setPreviewMode('temps')}
+                  onConfigChange={setConfig}
+                  onOpenSettings={() => {
+                    if (isFullscreen) setIsFullscreen(false);
+                    setSidebarTab('design');
+                    setShowSidebar(true);
+                  }}
+                />
+              )}
             </div>
           </div>
 

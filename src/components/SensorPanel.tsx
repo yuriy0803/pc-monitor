@@ -12,6 +12,7 @@ interface SensorPanelProps {
   isBenchmarking?: boolean;
   onExitFullscreen?: () => void;
   onOpenSettings?: () => void;
+  onOpenTempHistory?: () => void;
   onConfigChange?: (next: MonitorConfig) => void;
 }
 
@@ -880,6 +881,7 @@ export function SensorPanel({
   isBenchmarking = false,
   onExitFullscreen,
   onOpenSettings,
+  onOpenTempHistory,
   onConfigChange,
 }: SensorPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -940,18 +942,29 @@ export function SensorPanel({
   const { theme } = config;
   const isEnhanced = config.layoutMode === 'enhanced';
 
+  const panelOpacity = Math.max(0.2, Math.min(1, (config.windowOpacity ?? 100) / 100));
+  const bgAlpha = Math.max(0, Math.min(1, (config.bgOpacity ?? 100) / 100));
+  const showCheckerboard = !isFullscreen && (panelOpacity < 0.999 || bgAlpha < 0.999);
+  const checkerboardStyle: React.CSSProperties | undefined = showCheckerboard
+    ? {
+        backgroundImage:
+          'linear-gradient(45deg, rgba(148,163,184,0.16) 25%, transparent 25%), linear-gradient(-45deg, rgba(148,163,184,0.16) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(148,163,184,0.16) 75%), linear-gradient(-45deg, transparent 75%, rgba(148,163,184,0.16) 75%)',
+        backgroundSize: '20px 20px',
+        backgroundPosition: '0 0, 0 10px, 10px -10px, -10px 0',
+        backgroundColor: '#0c1018',
+      }
+    : undefined;
+
+  const baseCardAlpha = isGlass ? 0.72 : isApex ? 0.9 : 1;
+  const effectiveCardAlpha = baseCardAlpha * bgAlpha;
   const cardStyle: React.CSSProperties = {
-    backgroundColor: isGlass
-      ? hexToRgba(theme.cardBg, 0.72)
-      : isApex
-      ? hexToRgba(theme.cardBg, 0.9)
-      : theme.cardBg,
+    backgroundColor: hexToRgba(theme.cardBg, effectiveCardAlpha),
     border: `${config.borderWidth}px solid ${isGlass ? hexToRgba('#ffffff', 0.11) : theme.cardBorder}`,
     borderRadius: `${config.cardRadius}px`,
-    backdropFilter: isGlass || isApex ? 'blur(16px)' : undefined,
+    backdropFilter: (isGlass || isApex) && bgAlpha > 0.05 ? 'blur(16px)' : undefined,
     boxShadow:
       isApex || isGlass
-        ? `inset 0 1px 0 rgba(255,255,255,0.065), 0 16px 40px -24px rgba(0,0,0,0.85)`
+        ? `inset 0 1px 0 rgba(255,255,255,0.065), 0 16px 40px -24px rgba(0,0,0,${(0.85 * bgAlpha).toFixed(2)})`
         : isModern && !isIndustrial
         ? 'inset 0 1px 0 rgba(255,255,255,0.04)'
         : undefined,
@@ -959,21 +972,21 @@ export function SensorPanel({
 
   const canvasBackground: React.CSSProperties = isApex
     ? {
-        backgroundColor: theme.background,
-        backgroundImage: `radial-gradient(ellipse 68% 54% at 16% 14%, ${hexToRgba(theme.gaugeAccent, 0.13)}, transparent 65%), radial-gradient(ellipse 56% 48% at 86% 84%, ${hexToRgba(theme.fpsColor, 0.11)}, transparent 68%)`,
+        backgroundColor: hexToRgba(theme.background, bgAlpha),
+        backgroundImage: `radial-gradient(ellipse 68% 54% at 16% 14%, ${hexToRgba(theme.gaugeAccent, 0.13 * bgAlpha)}, transparent 65%), radial-gradient(ellipse 56% 48% at 86% 84%, ${hexToRgba(theme.fpsColor, 0.11 * bgAlpha)}, transparent 68%)`,
       }
     : isGlass
     ? {
-        backgroundColor: theme.background,
-        backgroundImage: `radial-gradient(ellipse 65% 60% at 18% 20%, ${hexToRgba(theme.gaugeAccent, 0.18)}, transparent 60%), radial-gradient(ellipse 60% 55% at 84% 22%, rgba(99,102,241,0.16), transparent 60%), radial-gradient(ellipse 58% 50% at 50% 92%, ${hexToRgba(theme.fpsColor, 0.14)}, transparent 65%)`,
+        backgroundColor: hexToRgba(theme.background, bgAlpha),
+        backgroundImage: `radial-gradient(ellipse 65% 60% at 18% 20%, ${hexToRgba(theme.gaugeAccent, 0.18 * bgAlpha)}, transparent 60%), radial-gradient(ellipse 60% 55% at 84% 22%, rgba(99,102,241,${(0.16 * bgAlpha).toFixed(3)}), transparent 60%), radial-gradient(ellipse 58% 50% at 50% 92%, ${hexToRgba(theme.fpsColor, 0.14 * bgAlpha)}, transparent 65%)`,
       }
     : isIndustrial
     ? {
-        backgroundColor: theme.background,
-        backgroundImage: `linear-gradient(to right, rgba(255,255,255,0.025) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.025) 1px, transparent 1px)`,
+        backgroundColor: hexToRgba(theme.background, bgAlpha),
+        backgroundImage: `linear-gradient(to right, rgba(255,255,255,${(0.025 * bgAlpha).toFixed(4)}) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,${(0.025 * bgAlpha).toFixed(4)}) 1px, transparent 1px)`,
         backgroundSize: '48px 48px',
       }
-    : { backgroundColor: theme.background };
+    : { backgroundColor: hexToRgba(theme.background, bgAlpha) };
 
   const cpuTempColor = getSemanticColor(telemetry.cpuTempC, config.tempWarnC, config.tempCritC, theme.barGood, theme.barWarn, theme.barCrit);
   const cpuClockPct = Math.min(100, (telemetry.cpuClockMhz / Math.max(1, config.cpuMaxClockMhz)) * 100);
@@ -1111,13 +1124,15 @@ export function SensorPanel({
 
   const displayFont = isModern ? '"Outfit", system-ui, sans-serif' : '"DM Sans", system-ui, sans-serif';
 
-  const panelOpacity = Math.max(0.35, Math.min(1, (config.windowOpacity ?? 100) / 100));
   const bgImgOpacity = Math.max(0, Math.min(1, (config.bgImageOpacity ?? 35) / 100));
 
   if (config.startMiniOverlay) {
     const gpuFanPctVal = telemetry.gpuFanPct ?? Math.round((telemetry.gpuFanRpm / Math.max(1, config.gpuMaxFanRpm)) * 100);
     return (
-      <div className={`relative flex items-center justify-center ${isFullscreen ? 'fixed inset-0 z-50 bg-black' : 'w-full h-full p-6'}`}>
+      <div
+        className={`relative flex items-center justify-center rounded-xl ${isFullscreen ? 'fixed inset-0 z-50 bg-black rounded-none' : 'w-full h-full p-6'}`}
+        style={checkerboardStyle}
+      >
         <div className="flex flex-col items-center gap-4 w-full max-w-[960px]" style={{ opacity: panelOpacity }}>
           <div
             className="w-full px-7 py-4 flex items-center justify-between gap-6 shadow-2xl font-mono tabular-nums"
@@ -1198,12 +1213,18 @@ export function SensorPanel({
         className="relative overflow-hidden shadow-2xl"
         style={{
           ...wrapperStyle,
-          backgroundColor: theme.background,
+          ...checkerboardStyle,
           border: isFullscreen ? 'none' : '1px solid rgba(255,255,255,0.08)',
           borderRadius: isFullscreen ? 0 : '12px',
-          opacity: panelOpacity,
         }}
       >
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            opacity: panelOpacity,
+          }}
+        >
         <div
           style={{
             position: 'absolute',
@@ -1614,7 +1635,7 @@ export function SensorPanel({
                           <span>Prozessor</span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono tabular-nums">Max {config.cpuMaxClockMhz} MHz</span>
-                          {config.showVoltages !== false && (telemetry.cpuVoltageV ?? 0) > 0 && (
+                          {config.showVoltages === true && (telemetry.cpuVoltageV ?? 0) > 0 && (
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="font-mono tabular-nums" style={{ color: theme.textPrimary }}>
@@ -1663,7 +1684,19 @@ export function SensorPanel({
                               </span>
                               <div className="flex items-center gap-4">
                                 {config.showTempSparkline && (
-                                  <TempSparkline history={telemetry.cpuTempHistory ?? []} color={cpuTempColor} />
+                                  onOpenTempHistory && !isFullscreen ? (
+                                    <button
+                                      type="button"
+                                      onClick={onOpenTempHistory}
+                                      title="Detaillierten Temperaturverlauf öffnen"
+                                      className="rounded-md p-0.5 transition-opacity hover:opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                                      style={{ cursor: 'pointer' }}
+                                    >
+                                      <TempSparkline history={telemetry.cpuTempHistory ?? []} color={cpuTempColor} />
+                                    </button>
+                                  ) : (
+                                    <TempSparkline history={telemetry.cpuTempHistory ?? []} color={cpuTempColor} />
+                                  )
                                 )}
                                 <span
                                   className="font-mono font-semibold tabular-nums"
@@ -1771,7 +1804,7 @@ export function SensorPanel({
                               </span>
                             </>
                           )}
-                          {config.showVoltages !== false && (telemetry.gpuVoltageV ?? 0) > 0 && (
+                          {config.showVoltages === true && (telemetry.gpuVoltageV ?? 0) > 0 && (
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="font-mono tabular-nums" style={{ color: theme.textPrimary }}>
@@ -1820,7 +1853,19 @@ export function SensorPanel({
                               </span>
                               <div className="flex items-center gap-4">
                                 {config.showTempSparkline && (
-                                  <TempSparkline history={telemetry.gpuTempHistory ?? []} color={gpuTempColor} />
+                                  onOpenTempHistory && !isFullscreen ? (
+                                    <button
+                                      type="button"
+                                      onClick={onOpenTempHistory}
+                                      title="Detaillierten Temperaturverlauf öffnen"
+                                      className="rounded-md p-0.5 transition-opacity hover:opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                                      style={{ cursor: 'pointer' }}
+                                    >
+                                      <TempSparkline history={telemetry.gpuTempHistory ?? []} color={gpuTempColor} />
+                                    </button>
+                                  ) : (
+                                    <TempSparkline history={telemetry.gpuTempHistory ?? []} color={gpuTempColor} />
+                                  )
                                 )}
                                 <span
                                   className="font-mono font-semibold tabular-nums"
@@ -2065,19 +2110,20 @@ export function SensorPanel({
                       </span>
                     </div>
                     {config.showNetIp && (
-                      <div className="font-mono tabular-nums text-[16px] whitespace-nowrap" style={{ color: theme.textMuted }}>
-                        <span>{maskedIp}</span>
-                        {isEnhanced && (
-                          <>
-                            <span className="mx-2" aria-hidden="true">·</span>
-                            <span style={{ color: theme.barGood }}>{Math.round(telemetry.netPingMs)} ms</span>
-                          </>
-                        )}
+                      <div className="font-mono tabular-nums text-right leading-[1.25] whitespace-nowrap">
+                        <div className="text-[13px]" style={{ color: theme.textMuted }}>
+                          <span className="opacity-70 mr-2">LAN</span>
+                          <span>{maskedIp}</span>
+                        </div>
+                        <div className="text-[13px]" style={{ color: theme.textPrimary }}>
+                          <span className="opacity-60 mr-2" style={{ color: theme.textMuted }}>WAN</span>
+                          <span>{config.hideIp ? '***.***.***.***' : (telemetry.publicIp ?? '212.67.230.208')}</span>
+                        </div>
                       </div>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-5 flex-1 mt-2">
+                  <div className="flex items-end gap-5 flex-1 mt-2">
                     <div className="flex flex-col gap-3 font-mono tabular-nums min-w-[205px]">
                       {config.showNetDown && (
                         <div>
@@ -2107,16 +2153,41 @@ export function SensorPanel({
                       )}
                     </div>
 
-                    {isEnhanced && config.showNetSparkline && (
-                      <div className="flex-1 min-w-0">
-                        <NetSparkline
-                          downHistory={telemetry.netHistoryDown}
-                          upHistory={telemetry.netHistoryUp}
-                          downColor={theme.netDown}
-                          upColor={theme.netUp}
-                        />
+                    <div className="flex-1 min-w-0 flex flex-col gap-2">
+                      <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
+                        {[
+                          { label: 'LOKAL', val: Math.round(telemetry.netPingLocalMs ?? 1), warn: 8, crit: 25 },
+                          { label: 'CF 1.1.1.1', val: Math.round(telemetry.netPingCfMs ?? telemetry.netPingMs), warn: 35, crit: 80 },
+                          { label: 'GOOGLE', val: Math.round(telemetry.netPingGoogleMs ?? (telemetry.netPingMs + 5)), warn: 35, crit: 80 },
+                        ].map((p) => {
+                          const col = p.val >= p.crit ? theme.barCrit : p.val >= p.warn ? theme.barWarn : theme.barGood;
+                          return (
+                            <div
+                              key={p.label}
+                              className="rounded px-2 py-1"
+                              style={{ backgroundColor: 'rgba(255,255,255,0.03)', border: `1px solid ${theme.cardBorder}` }}
+                            >
+                              <div className="text-[10px] font-sans tracking-wide" style={{ color: theme.textMuted }}>
+                                {p.label}
+                              </div>
+                              <div className="text-[15px] font-semibold leading-tight" style={{ color: col }}>
+                                {p.val} ms
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
-                    )}
+                      {isEnhanced && config.showNetSparkline && (
+                        <div className="w-full">
+                          <NetSparkline
+                            downHistory={telemetry.netHistoryDown}
+                            upHistory={telemetry.netHistoryUp}
+                            downColor={theme.netDown}
+                            upColor={theme.netUp}
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
@@ -2284,6 +2355,7 @@ export function SensorPanel({
               </div>
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>

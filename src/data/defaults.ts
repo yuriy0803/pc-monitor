@@ -222,6 +222,7 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   layoutMode: 'enhanced',
   designStyle: 'apex',
   refreshMs: 1000,
+  pingIntervalSec: 30,
   alwaysOnTop: false,
   borderless: true,
   fullscreenOnStart: false,
@@ -307,7 +308,7 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   showGpuFanPct: true,
   showTempSparkline: true,
   showMemClock: true,
-  showVoltages: true,
+  showVoltages: false,
   showFrametimeGraph: true,
   showFpsLow01: true,
   showTopProcesses: false,
@@ -322,6 +323,7 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   botCardOrder: ['ram', 'net', 'storage'],
   activeQuickProfile: 'standard',
 
+  bgOpacity: 100,
   windowOpacity: 100,
   bgImagePath: '',
   bgImageDataUrl: '',
@@ -330,12 +332,14 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   rememberPosition: true,
   enableTrayIcon: true,
   closeToTray: true,
+  hideFromTaskbar: true,
   autostartWindows: false,
   startMiniOverlay: false,
   requireAdmin: false,
   clickThrough: false,
   autoGameProfile: false,
   autoGameThresholdPct: 45,
+  fpsGamesOnly: true,
 
   theme: COLOR_THEMES[0],
 };
@@ -378,7 +382,7 @@ export function applyQuickProfile(config: MonitorConfig, id: QuickProfileId): Mo
       showVramBar: true,
       showPeakValues: true,
       showMemClock: true,
-      showVoltages: true,
+      showVoltages: false,
       showTempSparkline: true,
       tempAlertsEnabled: true,
       tempAlertHighlight: true,
@@ -445,7 +449,7 @@ export function applyQuickProfile(config: MonitorConfig, id: QuickProfileId): Mo
     showVramBar: true,
     showPeakValues: true,
     showMemClock: true,
-    showVoltages: true,
+    showVoltages: false,
     showTempSparkline: true,
     tempAlertsEnabled: true,
     tempAlertHighlight: true,
@@ -497,6 +501,10 @@ export const SCREENSHOT_TELEMETRY: TelemetryData = {
   netDownKbs: 0.2,
   netUpKbs: 0.1,
   netPingMs: 14,
+  netPingLocalMs: 1,
+  netPingCfMs: 14,
+  netPingGoogleMs: 19,
+  publicIp: '212.67.230.208',
   netHistoryDown: [0.1, 0.2, 0.3, 0.2, 0.5, 0.2, 0.1, 0.2, 0.4, 0.3, 0.2, 0.2, 0.1, 0.2, 0.3, 0.2],
   netHistoryUp: [0.1, 0.1, 0.2, 0.1, 0.1, 0.2, 0.1, 0.1, 0.1, 0.2, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1],
 
@@ -536,6 +544,10 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     netDownKbs: 1.4,
     netUpKbs: 0.3,
     netPingMs: 11,
+    netPingLocalMs: 1,
+    netPingCfMs: 11,
+    netPingGoogleMs: 16,
+    publicIp: '212.67.230.208',
   },
   gaming: {
     ...SCREENSHOT_TELEMETRY,
@@ -581,6 +593,10 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     netDownKbs: 1840.5,
     netUpKbs: 215.8,
     netPingMs: 22,
+    netPingLocalMs: 2,
+    netPingCfMs: 22,
+    netPingGoogleMs: 27,
+    publicIp: '212.67.230.208',
     netHistoryDown: [1200, 1500, 1800, 1400, 2100, 1950, 1620, 1780, 2240, 1890, 1740, 1920, 1840, 2050, 1790, 1840],
     netHistoryUp: [180, 205, 190, 220, 240, 198, 210, 230, 195, 225, 212, 208, 218, 222, 205, 215],
     diskReadMbs: 248.5,
@@ -632,6 +648,10 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     netDownKbs: 48200.4,
     netUpKbs: 9410.2,
     netPingMs: 38,
+    netPingLocalMs: 3,
+    netPingCfMs: 38,
+    netPingGoogleMs: 44,
+    publicIp: '212.67.230.208',
     netHistoryDown: [35000, 41000, 44000, 49000, 46000, 51000, 48000, 45000, 47000, 50000, 49500, 46800, 48200, 47400, 49100, 48200],
     netHistoryUp: [7800, 8200, 9100, 8800, 9600, 9400, 8900, 9200, 9500, 9800, 9100, 9300, 9400, 9200, 9500, 9410],
     topProcesses: [
@@ -705,7 +725,7 @@ show_drive_io=${config.showDriveIo ? 1 : 0}
 show_gpu_fan_pct=${config.showGpuFanPct ? 1 : 0}
 show_temp_sparkline=${config.showTempSparkline ? 1 : 0}
 show_mem_clock=${config.showMemClock !== false ? 1 : 0}
-show_voltages=${config.showVoltages !== false ? 1 : 0}
+show_voltages=${config.showVoltages === true ? 1 : 0}
 show_frametime_graph=${config.showFrametimeGraph !== false ? 1 : 0}
 show_fps_low01=${config.showFpsLow01 !== false ? 1 : 0}
 show_top_processes=${config.showTopProcesses ? 1 : 0}
@@ -776,19 +796,26 @@ window_x=-1
 window_y=-1
 enable_tray=${config.enableTrayIcon ? 1 : 0}
 close_to_tray=${config.closeToTray ? 1 : 0}
+hide_from_taskbar=${config.hideFromTaskbar === false ? 0 : 1}
 autostart=${config.autostartWindows ? 1 : 0}
 mini_overlay=${config.startMiniOverlay ? 1 : 0}
 require_admin=${config.requireAdmin ? 1 : 0}
 click_through=${config.clickThrough ? 1 : 0}
 auto_game_profile=${config.autoGameProfile ? 1 : 0}
 auto_game_threshold_pct=${config.autoGameThresholdPct ?? 45}
+bg_opacity=${config.bgOpacity ?? 100}
 window_opacity=${config.windowOpacity ?? 100}
 
 [Sensors]
 ; Optional: LibreHardwareMonitor Remote Web Server (für exakte Ryzen/Radeon Temperaturen & Lüfter)
 lhm_http_enabled=1
+ping_interval_sec=${config.pingIntervalSec ?? 30}
 lhm_host=127.0.0.1
 lhm_port=8085
+; FPS nur in Spielen messen (Browser wie Chrome/Edge/Firefox & Desktop-Apps ignorieren)
+fps_games_only=${config.fpsGamesOnly === false ? 0 : 1}
+; Optionale Zusatz-Ausschlussliste (kommagetrennt, z. B. meineapp.exe,launcher.exe)
+fps_ignore_apps=
 `;
 }
 
@@ -830,6 +857,7 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'always_on_top') { next.alwaysOnTop = toBool(val); applied++; }
       else if (key === 'fullscreen') { next.fullscreenOnStart = toBool(val); applied++; }
       else if (key === 'refresh_ms') { next.refreshMs = Math.max(250, Math.min(5000, Math.round(toNum(val, next.refreshMs)))); applied++; }
+      else if (key === 'ping_interval_sec') { next.pingIntervalSec = Math.max(5, Math.min(300, Math.round(toNum(val, next.pingIntervalSec ?? 30)))); applied++; }
     } else if (section === 'Layout') {
       if (key === 'mode' && (val === 'classic' || val === 'enhanced')) { next.layoutMode = val; applied++; }
       else if (key === 'design_style' && (val === 'apex' || val === 'minimal' || val === 'industrial' || val === 'glass' || val === 'classic')) { next.designStyle = val; applied++; }
@@ -955,13 +983,17 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       }
       else if (key === 'enable_tray') { next.enableTrayIcon = toBool(val); applied++; }
       else if (key === 'close_to_tray') { next.closeToTray = toBool(val); applied++; }
+      else if (key === 'hide_from_taskbar') { next.hideFromTaskbar = toBool(val); applied++; }
       else if (key === 'autostart') { next.autostartWindows = toBool(val); applied++; }
       else if (key === 'mini_overlay') { next.startMiniOverlay = toBool(val); applied++; }
       else if (key === 'require_admin') { next.requireAdmin = toBool(val); applied++; }
       else if (key === 'click_through') { next.clickThrough = toBool(val); applied++; }
       else if (key === 'auto_game_profile') { next.autoGameProfile = toBool(val); applied++; }
       else if (key === 'auto_game_threshold_pct') { next.autoGameThresholdPct = Math.max(20, Math.min(95, Math.round(toNum(val, 45)))); applied++; }
-      else if (key === 'window_opacity') { next.windowOpacity = Math.max(35, Math.min(100, Math.round(toNum(val, 100)))); applied++; }
+      else if (key === 'bg_opacity') { next.bgOpacity = Math.max(0, Math.min(100, Math.round(toNum(val, 100)))); applied++; }
+      else if (key === 'window_opacity') { next.windowOpacity = Math.max(20, Math.min(100, Math.round(toNum(val, 100)))); applied++; }
+    } else if (section === 'Sensors') {
+      if (key === 'fps_games_only') { next.fpsGamesOnly = toBool(val); applied++; }
     }
   }
 

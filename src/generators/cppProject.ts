@@ -1,4 +1,5 @@
 import { createConfigIni } from '../data/defaults';
+import { generateAppIconIco } from './appIcon';
 import type { GeneratedFile, MonitorConfig } from '../types/monitor';
 
 function escapeCppWide(str: string): string {
@@ -38,6 +39,7 @@ add_executable(PCMonitorStudio WIN32
     src/telemetry.cpp
     src/renderer.cpp
     src/settings_ui.cpp
+    src/app.rc
 )
 
 target_compile_definitions(PCMonitorStudio PRIVATE
@@ -82,11 +84,16 @@ target_link_libraries(PCMonitorStudio PRIVATE
     shell32
 )
 
-# config.ini automatisch neben die .exe kopieren
+# config.ini und App-Icon automatisch neben die .exe kopieren
 add_custom_command(TARGET PCMonitorStudio POST_BUILD
     COMMAND \${CMAKE_COMMAND} -E copy_if_different
         "\${CMAKE_SOURCE_DIR}/config.ini"
         "$<TARGET_FILE_DIR:PCMonitorStudio>/config.ini"
+    COMMAND \${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:PCMonitorStudio>/assets"
+    COMMAND \${CMAKE_COMMAND} -E copy_if_different
+        "\${CMAKE_SOURCE_DIR}/assets/app.ico"
+        "$<TARGET_FILE_DIR:PCMonitorStudio>/assets/app.ico"
 )
 `;
 
@@ -118,12 +125,20 @@ where g++ >nul 2>&1
 if %ERRORLEVEL%==0 (
     echo [MinGW] Kompiliere direkt mit g++...
     if not exist build mkdir build
+    if not exist build\\assets mkdir build\\assets
+    set RES_OBJ=
+    where windres >nul 2>&1
+    if %ERRORLEVEL%==0 (
+        windres src/app.rc -O coff -o build/app_res.o
+        if %ERRORLEVEL%==0 set RES_OBJ=build/app_res.o
+    )
     g++ -std=c++17 -O2 -mwindows -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 ^
-        src/main.cpp src/telemetry.cpp src/renderer.cpp src/settings_ui.cpp ^
+        src/main.cpp src/telemetry.cpp src/renderer.cpp src/settings_ui.cpp %RES_OBJ% ^
         -o build/PCMonitorStudio.exe ^
         -ld2d1 -ldwrite -ldwmapi -lwindowscodecs -lcomdlg32 -lpdh -ldxgi -liphlpapi -lws2_32 -lole32 -lwinhttp -lwinmm -luser32 -lgdi32 -ladvapi32 -lshell32 -loleaut32
     if %ERRORLEVEL% neq 0 goto :error
     copy /Y config.ini build\\config.ini >nul
+    copy /Y assets\\app.ico build\\assets\\app.ico >nul
     echo.
     echo FERTIG! Starte build\\PCMonitorStudio.exe
     pause
@@ -244,7 +259,7 @@ struct MonitorConfig {
     bool showGpuFanPct = ${config.showGpuFanPct ? 'true' : 'false'};
     bool showTempSparkline = ${config.showTempSparkline ? 'true' : 'false'};
     bool showMemClock = ${config.showMemClock !== false ? 'true' : 'false'};
-    bool showVoltages = ${config.showVoltages !== false ? 'true' : 'false'};
+    bool showVoltages = ${config.showVoltages === true ? 'true' : 'false'};
     bool showFrametimeGraph = ${config.showFrametimeGraph !== false ? 'true' : 'false'};
     bool showFpsLow01 = ${config.showFpsLow01 !== false ? 'true' : 'false'};
     bool showTopProcesses = ${config.showTopProcesses ? 'true' : 'false'};
@@ -265,12 +280,14 @@ struct MonitorConfig {
     int monitorIndex = ${config.monitorIndex ?? 0};
     bool enableTrayIcon = ${config.enableTrayIcon ? 'true' : 'false'};
     bool closeToTray = ${config.closeToTray ? 'true' : 'false'};
+    bool hideFromTaskbar = ${config.hideFromTaskbar === false ? 'false' : 'true'};
     bool autostart = ${config.autostartWindows ? 'true' : 'false'};
     bool miniOverlay = ${config.startMiniOverlay ? 'true' : 'false'};
     bool requireAdmin = ${config.requireAdmin ? 'true' : 'false'};
     bool clickThrough = ${config.clickThrough ? 'true' : 'false'};
     bool autoGameProfile = ${config.autoGameProfile ? 'true' : 'false'};
     int autoGameThresholdPct = ${config.autoGameThresholdPct ?? 45};
+    int bgOpacity = ${config.bgOpacity ?? 100};
     int windowOpacity = ${config.windowOpacity ?? 100};
 
     float cardRadius = ${config.cardRadius.toFixed(1)}f;
@@ -330,6 +347,11 @@ ${config.autoDetectHardware ? '' : drivesDefault}
     bool lhmHttpEnabled = true;
     std::wstring lhmHost = L"127.0.0.1";
     int lhmPort = 8085;
+    int pingIntervalSec = ${Math.max(5, Math.min(300, Math.round(config.pingIntervalSec ?? 30)))};
+
+    // FPS-Filter: Browser (Chrome, Edge, Firefox...) & Desktop-Apps ignorieren, DWM-Fallback deaktivieren
+    bool fpsGamesOnly = ${config.fpsGamesOnly === false ? 'false' : 'true'};
+    std::wstring fpsIgnoreApps = L"";
 };
 
 inline std::string TrimStr(const std::string& s) {
@@ -535,17 +557,22 @@ inline bool LoadConfigIni(const std::wstring& path, MonitorConfig& cfg) {
                 else if (key == "monitor_index") { int mi = std::stoi(val); cfg.monitorIndex = (mi < 0) ? 0 : mi; }
                 else if (key == "enable_tray") cfg.enableTrayIcon = (val == "1" || val == "true");
                 else if (key == "close_to_tray") cfg.closeToTray = (val == "1" || val == "true");
+                else if (key == "hide_from_taskbar") cfg.hideFromTaskbar = (val == "1" || val == "true");
                 else if (key == "autostart") cfg.autostart = (val == "1" || val == "true");
                 else if (key == "mini_overlay") cfg.miniOverlay = (val == "1" || val == "true");
                 else if (key == "require_admin") cfg.requireAdmin = (val == "1" || val == "true");
                 else if (key == "click_through") cfg.clickThrough = (val == "1" || val == "true");
                 else if (key == "auto_game_profile") cfg.autoGameProfile = (val == "1" || val == "true");
                 else if (key == "auto_game_threshold_pct") cfg.autoGameThresholdPct = std::clamp(std::stoi(val), 20, 95);
-                else if (key == "window_opacity") cfg.windowOpacity = std::clamp(std::stoi(val), 35, 100);
+                else if (key == "bg_opacity") cfg.bgOpacity = std::clamp(std::stoi(val), 0, 100);
+                else if (key == "window_opacity") cfg.windowOpacity = std::clamp(std::stoi(val), 20, 100);
             } else if (section == "Sensors") {
                 if (key == "lhm_http_enabled") cfg.lhmHttpEnabled = (val == "1" || val == "true");
                 else if (key == "lhm_host" && !val.empty()) cfg.lhmHost = Utf8ToWide(val);
                 else if (key == "lhm_port") cfg.lhmPort = std::stoi(val);
+                else if (key == "ping_interval_sec") cfg.pingIntervalSec = std::clamp(std::stoi(val), 5, 300);
+                else if (key == "fps_games_only") cfg.fpsGamesOnly = (val == "1" || val == "true");
+                else if (key == "fps_ignore_apps") cfg.fpsIgnoreApps = Utf8ToWide(val);
             }
         } catch (...) {
             // Ungueltige Zeile sicher ueberspringen
@@ -685,18 +712,23 @@ inline bool SaveConfigIni(const std::wstring& path, const MonitorConfig& cfg) {
     file << "monitor_index=" << cfg.monitorIndex << "\\n";
     file << "enable_tray=" << (cfg.enableTrayIcon ? 1 : 0) << "\\n";
     file << "close_to_tray=" << (cfg.closeToTray ? 1 : 0) << "\\n";
+    file << "hide_from_taskbar=" << (cfg.hideFromTaskbar ? 1 : 0) << "\\n";
     file << "autostart=" << (cfg.autostart ? 1 : 0) << "\\n";
     file << "mini_overlay=" << (cfg.miniOverlay ? 1 : 0) << "\\n";
     file << "require_admin=" << (cfg.requireAdmin ? 1 : 0) << "\\n";
     file << "click_through=" << (cfg.clickThrough ? 1 : 0) << "\\n";
     file << "auto_game_profile=" << (cfg.autoGameProfile ? 1 : 0) << "\\n";
     file << "auto_game_threshold_pct=" << cfg.autoGameThresholdPct << "\\n";
+    file << "bg_opacity=" << cfg.bgOpacity << "\\n";
     file << "window_opacity=" << cfg.windowOpacity << "\\n\\n";
 
     file << "[Sensors]\\n";
     file << "lhm_http_enabled=" << (cfg.lhmHttpEnabled ? 1 : 0) << "\\n";
     file << "lhm_host=" << WideToUtf8(cfg.lhmHost) << "\\n";
     file << "lhm_port=" << cfg.lhmPort << "\\n";
+    file << "ping_interval_sec=" << cfg.pingIntervalSec << "\\n";
+    file << "fps_games_only=" << (cfg.fpsGamesOnly ? 1 : 0) << "\\n";
+    file << "fps_ignore_apps=" << WideToUtf8(cfg.fpsIgnoreApps) << "\\n";
     return true;
 }
 `;
@@ -746,6 +778,7 @@ struct TelemetrySnapshot {
     float cpuTempC = 0.0f;
     float cpuPeakTempC = 0.0f;
     float cpuClockMhz = 0.0f;
+    float cpuMaxClockMhz = 0.0f;
     float cpuFanRpm = 0.0f;
     float cpuVoltageV = 0.0f;
 
@@ -779,6 +812,11 @@ struct TelemetrySnapshot {
     std::vector<float> fpsHistory;
     float netDownKbs = 0.0f;
     float netUpKbs = 0.0f;
+    int netPingMs = 0;
+    int netPingLocalMs = 0;
+    int netPingCfMs = 0;
+    int netPingGoogleMs = 0;
+    std::wstring publicIpAddress;
     std::vector<float> netHistoryDown;
     std::vector<float> netHistoryUp;
 
@@ -799,6 +837,7 @@ struct TelemetrySnapshot {
     std::vector<float> frametimeHistory;
     std::vector<ProcessMetric> topProcesses;
     std::wstring diagGpuBackend;
+    std::wstring diagSensorBridge;
     bool isBenchmarking = false;
 };
 
@@ -826,18 +865,22 @@ private:
     float SampleCpuLoad();
     float SampleVolumePct();
     void SampleNetwork(float elapsedSec, float& outDownKbs, float& outUpKbs);
+    void SamplePings(const MonitorConfig& cfg, int& outLocalMs, int& outCfMs, int& outGoogleMs);
+    void RefreshPublicIpAsync();
+    std::wstring GetCachedPublicIp();
     void SampleDiskIo(float& outReadMbs, float& outWriteMbs);
     void SampleDrives(const MonitorConfig& cfg, std::vector<DriveMetric>& outDrives);
     void InitEtwFps();
     void CloseEtwFps();
-    bool SampleEtwFps(float& outFps, float& outLow1, float& outLow01, float& outFrametimeMs);
+    bool SampleEtwFps(const MonitorConfig& cfg, float& outFps, float& outLow1, float& outLow01, float& outFrametimeMs);
     void SampleTopProcesses(std::vector<ProcessMetric>& outProcs);
-    bool SampleRtssFps(float& outFps, float& outLow1);
+    bool SampleRtssFps(const MonitorConfig& cfg, float& outFps, float& outLow1);
     float SampleDwmFps(DWORD nowMs, int monitorHz, float gpuLoad);
     void SampleDxgiGpu(TelemetrySnapshot& out);
     void ReadRegistryGpuFallback();
     std::wstring DetectRamSpec();
     bool TryQueryLibreHardwareMonitor(const MonitorConfig& cfg, TelemetrySnapshot& out, float& outFps);
+    bool TryQueryHwinfoSharedMemory(TelemetrySnapshot& out);
     std::wstring DetectLocalIp();
     int DetectRefreshRate();
 
@@ -850,6 +893,12 @@ private:
     ULONGLONG prevRxBytes_ = 0;
     ULONGLONG prevTxBytes_ = 0;
     DWORD lastTickMs_ = 0;
+    DWORD lastPingMs_ = 0;
+    int cachedPingLocalMs_ = 0;
+    int cachedPingCfMs_ = 0;
+    int cachedPingGoogleMs_ = 0;
+    DWORD lastPublicIpFetchMs_ = 0;
+    void* publicIpState_ = nullptr;
 
     // DWM FPS Fallback Vergleichswerte (ohne Admin/RTSS aktiv!)
     bool dwmInit_ = false;
@@ -890,6 +939,7 @@ private:
     std::wstring detectedBoard_;
     std::wstring detectedRamSpec_;
     std::wstring detectedIp_;
+    std::wstring detectedGatewayIp_;
     float detectedGpuVramTotalMb_ = 0.0f;
     int detectedHz_ = 60;
     float baseClockMhz_ = 3600.0f;
@@ -917,6 +967,7 @@ private:
   const telemetryCpp = `#include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
+#include <icmpapi.h>
 #include <windows.h>
 #include <winioctl.h>
 #include <objbase.h>
@@ -942,12 +993,21 @@ private:
 #include <cwchar>
 #include <cwctype>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include "telemetry.h"
 
 namespace {
+    struct SharedPublicIp {
+        std::mutex mu;
+        std::wstring ip;
+        std::atomic<bool> fetching{false};
+        std::atomic<bool> failed{false};
+    };
+
     // Minimale NVML-Typdefinitionen (dynamisch aus nvml.dll geladen - keine SDK noetig)
     struct NvmlUtilization { unsigned int gpu; unsigned int memory; };
     struct NvmlMemory { unsigned long long total; unsigned long long free; unsigned long long used; };
@@ -975,11 +1035,13 @@ namespace {
     static constexpr int kAdlMaxPath = 256;
     static constexpr int kAdlPmLogMaxSensors = 256;
     static constexpr int kAdlPmLogClkGfx = 1;
+    static constexpr int kAdlPmLogClkMem = 2;
     static constexpr int kAdlPmLogTempEdge = 8;
     static constexpr int kAdlPmLogFanRpm = 14;
     static constexpr int kAdlPmLogFanPct = 15;
     static constexpr int kAdlPmLogSocPower = 17;
     static constexpr int kAdlPmLogActivityGfx = 19;
+    static constexpr int kAdlPmLogGfxVoltage = 21;
     static constexpr int kAdlPmLogAsicPower = 23;
     static constexpr int kAdlPmLogTempHotspot = 27;
     static constexpr int kAdlPmLogGfxPower = 30;
@@ -1247,6 +1309,8 @@ namespace {
         bool foundVramPct = false;
         bool foundGpuFanRpm = false;
         bool foundGpuFanPct = false;
+        bool foundCpuVoltPreferred = false;
+        bool foundVolt = false;
         bool foundFps = false;
         float vramUsedMb = 0.0f;
         float vramTotalMb = 0.0f;
@@ -1400,7 +1464,8 @@ namespace {
             img.find("nvme") != std::string::npos || img.find("storage") != std::string::npos) {
             dev = "hdd";
             devName = tl;
-        } else if (img.find("cpu") != std::string::npos) {
+        } else if (img.find("cpu") != std::string::npos || tl.find("ryzen") != std::string::npos ||
+                   tl.find("threadripper") != std::string::npos || tl.find("epyc") != std::string::npos) {
             dev = "cpu";
             devName = tl;
         } else if (img.find("ati") != std::string::npos || img.find("amd") != std::string::npos ||
@@ -1435,7 +1500,10 @@ namespace {
                 bool isTemp = (grp == "temperatures") || vl.find("°c") != std::string::npos || vl.find("\\xC2\\xB0" "c") != std::string::npos;
                 bool isPower = (grp == "powers") || (vl.find(" w") != std::string::npos);
                 bool isMhz = (grp == "clocks") || (vl.find("mhz") != std::string::npos);
-                bool isVolt = (grp == "voltages") || (vl.find(" v") != std::string::npos);
+                bool isMilliVolt = (vl.find("mv") != std::string::npos);
+                bool isShortVolt = (vl.size() >= 2 && vl.back() == 'v' && std::isdigit(static_cast<unsigned char>(vl[vl.size() - 2])));
+                bool isVolt = (grp == "voltages") || (vl.find(" v") != std::string::npos) || isMilliVolt || isShortVolt;
+                float voltV = isMilliVolt ? (v / 1000.0f) : v;
                 bool isRpm = (grp == "fans") || (vl.find("rpm") != std::string::npos) || (vl.find("u/min") != std::string::npos);
                 bool isPct = (grp == "load") || (grp == "controls") || (vl.find("%") != std::string::npos);
                 bool isData = (grp == "data") || (vl.find("mb") != std::string::npos) || (vl.find("gb") != std::string::npos) || (vl.find("mib") != std::string::npos) || (vl.find("gib") != std::string::npos);
@@ -1447,8 +1515,32 @@ namespace {
                         out.cpuPowerW = v;
                     } else if (isMhz && (tl.find("cores (average)") != std::string::npos || tl == "cpu core #1" || tl == "core #1")) {
                         out.cpuClockMhz = v;
-                    } else if (isVolt && v > 0.4f && v < 2.1f && (tl.find("core (svi") != std::string::npos || tl.find("vcore") != std::string::npos || tl == "cpu core" || tl == "core #1")) {
-                        out.cpuVoltageV = v;
+                    } else if (isVolt && voltV > 0.4f && voltV < 2.1f) {
+                        bool isCpuVoltExcluded = (tl.find("soc") != std::string::npos || tl.find("uncore") != std::string::npos ||
+                                                  tl.find("vddio") != std::string::npos || tl.find("misc") != std::string::npos ||
+                                                  tl.find("vddg") != std::string::npos || tl.find("vddp") != std::string::npos ||
+                                                  tl.find("dram") != std::string::npos || tl.find("mem") != std::string::npos ||
+                                                  tl.find("gpu") != std::string::npos || tl.find("igpu") != std::string::npos);
+                        if (!isCpuVoltExcluded) {
+                            bool hasVid = (tl.find("vid") != std::string::npos);
+                            bool isPref = !hasVid && (tl.find("svi") != std::string::npos || tl.find("vcore") != std::string::npos ||
+                                                      tl.find("cpu core") != std::string::npos || tl.find("core voltage") != std::string::npos ||
+                                                      tl.find("vddcr_vdd") != std::string::npos || tl.find("vddcr vdd") != std::string::npos ||
+                                                      tl.find("vddcr_cpu") != std::string::npos || tl.find("vddcr cpu") != std::string::npos);
+                            bool isVidPrimary = (tl.find("vid (avg") != std::string::npos || tl.find("vid (average") != std::string::npos ||
+                                                 tl.find("vid (max") != std::string::npos || tl.find("cpu core vid") != std::string::npos ||
+                                                 tl.find("core #1") != std::string::npos || tl == "vid" || tl == "vid #1" ||
+                                                 tl.find("cpu vdd") != std::string::npos || tl == "core" || tl == "cpu");
+                            bool isLastResortCpuVolt = (grp == "voltages" && voltV > 0.6f && voltV < 1.85f && out.cpuVoltageV <= 0.05f);
+                            if (isPref) {
+                                out.cpuVoltageV = voltV;
+                                flags.foundCpuVoltPreferred = true;
+                                flags.foundVolt = true;
+                            } else if (!flags.foundCpuVoltPreferred && (isVidPrimary || (hasVid && out.cpuVoltageV <= 0.05f) || isLastResortCpuVolt)) {
+                                out.cpuVoltageV = voltV;
+                                flags.foundVolt = true;
+                            }
+                        }
                     } else if (isRpm && (tl.find("cpu fan") != std::string::npos || tl.find("aio") != std::string::npos || tl == "fan #1")) {
                         out.cpuFanRpm = v;
                     }
@@ -1459,12 +1551,23 @@ namespace {
                         out.gpuTempC = v; flags.foundTemp = true;
                     } else if (isPower && (tl.find("package") != std::string::npos || tl.find("power") != std::string::npos || tl.find("board") != std::string::npos)) {
                         out.gpuPowerW = v;
-                    } else if (isMhz && (tl == "gpu memory" || tl.find("memory clock") != std::string::npos || tl.find("vram clock") != std::string::npos)) {
+                    } else if (isMhz && (tl == "gpu memory" || tl.find("memory clock") != std::string::npos || tl.find("vram clock") != std::string::npos ||
+                                         (tl.find("memory") != std::string::npos && tl.find("controller") == std::string::npos))) {
                         out.gpuMemClockMhz = v;
                     } else if (isMhz && (tl == "gpu core" || tl == "gpu clock" || tl.find("gpu core") != std::string::npos)) {
                         out.gpuClockMhz = v;
-                    } else if (isVolt && v > 0.4f && v < 2.0f && (tl.find("gpu core") != std::string::npos || tl.find("core voltage") != std::string::npos || tl == "gpu")) {
-                        out.gpuVoltageV = v;
+                    } else if (isVolt && voltV > 0.35f && voltV < 2.0f) {
+                        bool isGpuVoltExc = (tl.find("mem") != std::string::npos || tl.find("vram") != std::string::npos ||
+                                             tl.find("soc") != std::string::npos || tl.find("12v") != std::string::npos ||
+                                             tl.find("3.3v") != std::string::npos || tl.find("5v") != std::string::npos);
+                        if (!isGpuVoltExc &&
+                            (tl.find("gpu core") != std::string::npos || tl.find("core voltage") != std::string::npos ||
+                             tl.find("gpu voltage") != std::string::npos || tl.find("vddgfx") != std::string::npos ||
+                             tl.find("vddc") != std::string::npos || tl.find("gpu vdd") != std::string::npos ||
+                             (grp == "voltages" && (tl == "gpu" || tl == "core" || tl == "vcore")))) {
+                            out.gpuVoltageV = voltV;
+                            flags.foundVolt = true;
+                        }
                     } else if (isRpm && (grp == "fans" || tl.find("fan") != std::string::npos || tl == "gpu")) {
                         flags.foundGpuFanRpm = true;
                         flags.gpuFanRpm = std::max(flags.gpuFanRpm, v);
@@ -1501,6 +1604,23 @@ namespace {
                 } else if (dev == "mb") {
                     if (isTemp && (tl.find("motherboard") != std::string::npos || tl == "system" || tl == "temperature #1" || tl.find("cpu socket") != std::string::npos)) {
                         out.boardTempC = v; flags.foundTemp = true;
+                    } else if (isVolt && voltV > 0.4f && voltV < 1.9f && !flags.foundCpuVoltPreferred) {
+                        bool isMbVoltExc = (tl.find("soc") != std::string::npos || tl.find("gpu") != std::string::npos ||
+                                            tl.find("dram") != std::string::npos || tl.find("mem") != std::string::npos ||
+                                            tl.find("vtt") != std::string::npos || tl.find("pll") != std::string::npos ||
+                                            tl.find("avcc") != std::string::npos || tl.find("vsb") != std::string::npos ||
+                                            tl.find("vbat") != std::string::npos || tl.find("3v") != std::string::npos ||
+                                            tl.find("5v") != std::string::npos || tl.find("12v") != std::string::npos ||
+                                            tl.find("vid") != std::string::npos);
+                        if (!isMbVoltExc &&
+                            (tl.find("vcore") != std::string::npos || tl.find("cpu core") != std::string::npos ||
+                             tl.find("core voltage") != std::string::npos || tl.find("vddcr_vdd") != std::string::npos ||
+                             tl.find("vddcr vdd") != std::string::npos || tl.find("vddcr_cpu") != std::string::npos ||
+                             tl.find("vddcr cpu") != std::string::npos || tl.find("cpu vdd") != std::string::npos)) {
+                            out.cpuVoltageV = voltV;
+                            flags.foundCpuVoltPreferred = true;
+                            flags.foundVolt = true;
+                        }
                     } else if (isRpm && out.cpuFanRpm <= 0.0f && (tl.find("cpu") != std::string::npos || tl == "fan #1")) {
                         out.cpuFanRpm = v;
                     }
@@ -1549,6 +1669,10 @@ TelemetryCollector::~TelemetryCollector() {
     CloseAdl();
     CloseNvml();
     ClosePdhCounters();
+    if (publicIpState_) {
+        delete reinterpret_cast<std::shared_ptr<SharedPublicIp>*>(publicIpState_);
+        publicIpState_ = nullptr;
+    }
     CoUninitialize();
 }
 
@@ -1557,6 +1681,9 @@ void TelemetryCollector::Initialize(const MonitorConfig& cfg) {
     detectedRamSpec_ = DetectRamSpec();
     detectedIp_ = DetectLocalIp();
     detectedHz_ = DetectRefreshRate();
+    if (cfg.showNetIp && !cfg.hideIp) {
+        RefreshPublicIpAsync();
+    }
     InitPdhCounters();
     InitNvml();
     InitAdl();
@@ -1826,6 +1953,14 @@ bool TelemetryCollector::SampleAdlGpu(const MonitorConfig& cfg, TelemetrySnapsho
         out.gpuClockMhz = static_cast<float>(pm.sensors[kAdlPmLogClkGfx].value);
         gotAny = true;
     }
+    if (pm.sensors[kAdlPmLogClkMem].supported && pm.sensors[kAdlPmLogClkMem].value > 0) {
+        out.gpuMemClockMhz = static_cast<float>(pm.sensors[kAdlPmLogClkMem].value);
+        gotAny = true;
+    }
+    if (pm.sensors[kAdlPmLogGfxVoltage].supported && pm.sensors[kAdlPmLogGfxVoltage].value >= 200 && pm.sensors[kAdlPmLogGfxVoltage].value <= 2200) {
+        out.gpuVoltageV = static_cast<float>(pm.sensors[kAdlPmLogGfxVoltage].value) / 1000.0f;
+        gotAny = true;
+    }
     if (pm.sensors[kAdlPmLogTempEdge].supported && pm.sensors[kAdlPmLogTempEdge].value > 0) {
         out.gpuTempC = static_cast<float>(pm.sensors[kAdlPmLogTempEdge].value);
         out.hasLiveTempSensor = true;
@@ -2068,13 +2203,34 @@ int TelemetryCollector::DetectRefreshRate() {
 }
 
 std::wstring TelemetryCollector::DetectLocalIp() {
+    detectedGatewayIp_.clear();
     ULONG bufSize = 15000;
     std::vector<BYTE> buf(bufSize);
     auto* addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
-    if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, nullptr, addrs, &bufSize) == NO_ERROR) {
+    ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
+    ULONG ret = GetAdaptersAddresses(AF_INET, flags, nullptr, addrs, &bufSize);
+    if (ret == ERROR_BUFFER_OVERFLOW) {
+        buf.resize(bufSize);
+        addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+        ret = GetAdaptersAddresses(AF_INET, flags, nullptr, addrs, &bufSize);
+    }
+    if (ret == NO_ERROR) {
         for (auto* a = addrs; a != nullptr; a = a->Next) {
             if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
             if (a->FirstGatewayAddress == nullptr) continue;
+            char gwStr[64] = {};
+            for (auto* g = a->FirstGatewayAddress; g != nullptr; g = g->Next) {
+                if (g->Address.lpSockaddr && g->Address.lpSockaddr->sa_family == AF_INET) {
+                    auto* gsa = reinterpret_cast<sockaddr_in*>(g->Address.lpSockaddr);
+                    if (inet_ntop(AF_INET, &gsa->sin_addr, gwStr, sizeof(gwStr))) {
+                        std::wstring gw = Utf8ToWide(gwStr);
+                        if (!gw.empty() && gw != L"0.0.0.0") {
+                            detectedGatewayIp_ = gw;
+                            break;
+                        }
+                    }
+                }
+            }
             for (auto* u = a->FirstUnicastAddress; u != nullptr; u = u->Next) {
                 char ipStr[64] = {};
                 auto* sa = reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr);
@@ -2095,6 +2251,138 @@ std::wstring TelemetryCollector::DetectLocalIp() {
         }
     }
     return L"127.0.0.1";
+}
+
+namespace {
+    bool IsValidPublicIpText(const std::string& s) {
+        if (s.size() < 7 || s.size() > 45) return false;
+        bool hasDotOrColon = false;
+        for (char c : s) {
+            bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '.' || c == ':';
+            if (!ok) return false;
+            if (c == '.' || c == ':') hasDotOrColon = true;
+        }
+        return hasDotOrColon;
+    }
+
+    std::wstring FetchPublicIpFromHost(const wchar_t* host) {
+        HINTERNET hSession = WinHttpOpen(L"PCMonitorStudio/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+        if (!hSession) return L"";
+        WinHttpSetTimeouts(hSession, 1200, 1200, 1200, 1500);
+        std::wstring result;
+        HINTERNET hConnect = WinHttpConnect(hSession, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+        if (hConnect) {
+            HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", L"/", nullptr, WINHTTP_NO_REFERER,
+                                                WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+            if (hReq) {
+                if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) &&
+                    WinHttpReceiveResponse(hReq, nullptr)) {
+                    std::string body;
+                    DWORD avail = 0;
+                    while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0 && body.size() < 128) {
+                        std::string chunk(avail, '\\0');
+                        DWORD read = 0;
+                        if (!WinHttpReadData(hReq, chunk.data(), avail, &read) || read == 0) break;
+                        chunk.resize(read);
+                        body += chunk;
+                    }
+                    std::string trimmed = TrimStr(body);
+                    if (IsValidPublicIpText(trimmed)) {
+                        result = Utf8ToWide(trimmed);
+                    }
+                }
+                WinHttpCloseHandle(hReq);
+            }
+            WinHttpCloseHandle(hConnect);
+        }
+        WinHttpCloseHandle(hSession);
+        return result;
+    }
+
+    int PingIpv4Once(HANDLE hIcmp, const std::string& ipText, DWORD timeoutMs) {
+        if (hIcmp == INVALID_HANDLE_VALUE || ipText.empty()) return 0;
+        IN_ADDR addr{};
+        if (inet_pton(AF_INET, ipText.c_str(), &addr) != 1) return 0;
+        char sendData[16] = "PCMonitorPing";
+        DWORD replySize = sizeof(ICMP_ECHO_REPLY) + sizeof(sendData) + 16;
+        std::vector<BYTE> replyBuf(replySize, 0);
+        DWORD res = IcmpSendEcho(hIcmp, addr.s_addr, sendData, sizeof(sendData),
+                                 nullptr, replyBuf.data(), replySize, timeoutMs);
+        if (res > 0) {
+            auto* reply = reinterpret_cast<PICMP_ECHO_REPLY>(replyBuf.data());
+            if (reply->Status == IP_SUCCESS) {
+                return std::max(1, static_cast<int>(reply->RoundTripTime));
+            }
+        }
+        return 0;
+    }
+}
+
+void TelemetryCollector::RefreshPublicIpAsync() {
+    if (!publicIpState_) {
+        publicIpState_ = new std::shared_ptr<SharedPublicIp>(std::make_shared<SharedPublicIp>());
+    }
+    auto state = *reinterpret_cast<std::shared_ptr<SharedPublicIp>*>(publicIpState_);
+    DWORD now = GetTickCount();
+    bool hasIp = false;
+    {
+        std::lock_guard<std::mutex> lk(state->mu);
+        hasIp = !state->ip.empty();
+    }
+    DWORD intervalMs = hasIp ? 300000u : (state->failed.load() ? 30000u : 0u);
+    if (lastPublicIpFetchMs_ != 0 && (now - lastPublicIpFetchMs_) < intervalMs) return;
+    if (state->fetching.exchange(true)) return;
+    lastPublicIpFetchMs_ = now;
+
+    std::thread([state]() {
+        std::wstring ip = FetchPublicIpFromHost(L"api.ipify.org");
+        if (ip.empty()) ip = FetchPublicIpFromHost(L"icanhazip.com");
+        {
+            std::lock_guard<std::mutex> lk(state->mu);
+            if (!ip.empty()) {
+                state->ip = ip;
+                state->failed = false;
+            } else {
+                state->failed = true;
+            }
+        }
+        state->fetching = false;
+    }).detach();
+}
+
+std::wstring TelemetryCollector::GetCachedPublicIp() {
+    if (!publicIpState_) return L"";
+    auto state = *reinterpret_cast<std::shared_ptr<SharedPublicIp>*>(publicIpState_);
+    std::lock_guard<std::mutex> lk(state->mu);
+    return state->ip;
+}
+
+void TelemetryCollector::SamplePings(const MonitorConfig& cfg, int& outLocalMs, int& outCfMs, int& outGoogleMs) {
+    DWORD now = GetTickCount();
+    DWORD intervalMs = static_cast<DWORD>(std::clamp(cfg.pingIntervalSec, 5, 300)) * 1000u;
+    if (lastPingMs_ != 0 && (now - lastPingMs_) < intervalMs) {
+        outLocalMs = cachedPingLocalMs_;
+        outCfMs = cachedPingCfMs_;
+        outGoogleMs = cachedPingGoogleMs_;
+        return;
+    }
+    lastPingMs_ = now;
+
+    if (detectedGatewayIp_.empty()) {
+        detectedIp_ = DetectLocalIp();
+    }
+
+    HANDLE hIcmp = IcmpCreateFile();
+    if (hIcmp != INVALID_HANDLE_VALUE) {
+        std::string gwUtf8 = WideToUtf8(detectedGatewayIp_);
+        cachedPingLocalMs_ = gwUtf8.empty() ? 0 : PingIpv4Once(hIcmp, gwUtf8, 120);
+        cachedPingCfMs_ = PingIpv4Once(hIcmp, "1.1.1.1", 180);
+        cachedPingGoogleMs_ = PingIpv4Once(hIcmp, "8.8.8.8", 180);
+        IcmpCloseHandle(hIcmp);
+    }
+    outLocalMs = cachedPingLocalMs_;
+    outCfMs = cachedPingCfMs_;
+    outGoogleMs = cachedPingGoogleMs_;
 }
 
 float TelemetryCollector::SampleCpuLoad() {
@@ -2271,7 +2559,120 @@ namespace {
         return std::memcmp(&a, &b, sizeof(GUID)) == 0;
     }
 
-    inline bool IsIgnoredSystemProcess(DWORD pid) {
+    inline std::wstring ToLowerCopy(std::wstring s) {
+        for (auto& ch : s) ch = static_cast<wchar_t>(std::towlower(ch));
+        return s;
+    }
+
+    inline std::vector<std::wstring> ParseIgnoreApps(const std::wstring& csv) {
+        std::vector<std::wstring> out;
+        size_t start = 0;
+        while (start < csv.size()) {
+            size_t comma = csv.find(L',', start);
+            std::wstring tok = (comma == std::wstring::npos) ? csv.substr(start) : csv.substr(start, comma - start);
+            size_t a = tok.find_first_not_of(L" \\t\\r\\n");
+            size_t b = tok.find_last_not_of(L" \\t\\r\\n");
+            if (a != std::wstring::npos && b != std::wstring::npos) {
+                out.push_back(ToLowerCopy(tok.substr(a, b - a + 1)));
+            }
+            if (comma == std::wstring::npos) break;
+            start = comma + 1;
+        }
+        return out;
+    }
+
+    inline bool IsSystemShellExe(const std::wstring& base) {
+        static const std::unordered_set<std::wstring> kShell = {
+            L"dwm.exe", L"csrss.exe", L"searchhost.exe", L"searchapp.exe",
+            L"shellexperiencehost.exe", L"startmenuexperiencehost.exe",
+            L"textinputhost.exe", L"lockapp.exe", L"widgetservice.exe",
+            L"widgets.exe", L"winlogon.exe", L"sihost.exe",
+            L"applicationframehost.exe", L"shellhost.exe", L"fontdrvhost.exe",
+            L"runtimebroker.exe", L"dllhost.exe", L"ctfmon.exe", L"tabtip.exe",
+            L"smartscreen.exe", L"crossdeviceresume.exe", L"pcmonitorstudio.exe"
+        };
+        return kShell.find(base) != kShell.end();
+    }
+
+    inline bool IsNonGameExe(const std::wstring& base) {
+        static const std::unordered_set<std::wstring> kNonGame = {
+            // Browser & WebViews
+            L"chrome.exe", L"msedge.exe", L"msedgewebview2.exe", L"firefox.exe",
+            L"brave.exe", L"opera.exe", L"operagx.exe", L"opera_gx.exe",
+            L"vivaldi.exe", L"chromium.exe", L"arc.exe", L"zen.exe",
+            L"waterfox.exe", L"librewolf.exe", L"floorp.exe", L"thorium.exe",
+            L"yandex.exe", L"duckduckgo.exe", L"iexplore.exe", L"safari.exe",
+            L"webview2.exe", L"cefsharp.browsersubprocess.exe", L"qtwebengineprocess.exe",
+            // Windows Desktop & Tools
+            L"explorer.exe", L"systemsettings.exe", L"settings.exe", L"taskmgr.exe",
+            L"mmc.exe", L"regedit.exe", L"windowsterminal.exe", L"conhost.exe",
+            L"powershell.exe", L"pwsh.exe", L"cmd.exe", L"wt.exe",
+            L"calculatorapp.exe", L"snippingtool.exe", L"screenclippinghost.exe",
+            L"phoneexperiencehost.exe", L"copilot.exe", L"gamebar.exe",
+            L"gamebarftserver.exe", L"xboxpcapp.exe",
+            // Chat / Electron / Office / Dev
+            L"discord.exe", L"discordcanary.exe", L"discordptb.exe",
+            L"slack.exe", L"teams.exe", L"ms-teams.exe", L"zoom.exe",
+            L"telegram.exe", L"whatsapp.exe", L"signal.exe", L"element.exe",
+            L"skype.exe", L"spotify.exe", L"tidal.exe", L"itunes.exe",
+            L"applemusic.exe", L"code.exe", L"cursor.exe", L"windsurf.exe",
+            L"notion.exe", L"obsidian.exe", L"figma.exe", L"postman.exe",
+            L"notepad.exe", L"notepad++.exe", L"winword.exe", L"excel.exe",
+            L"powerpnt.exe", L"outlook.exe", L"olk.exe", L"onedrive.exe",
+            L"googledrivefs.exe", L"dropbox.exe", L"acrord32.exe", L"acrobat.exe",
+            L"foxitpdfreader.exe",
+            // Launcher / Stores / Overlays / RGB / Monitoring
+            L"steam.exe", L"steamwebhelper.exe", L"epicgameslauncher.exe",
+            L"epicwebhelper.exe", L"battle.net.exe", L"agent.exe",
+            L"ubisoftconnect.exe", L"upc.exe", L"eaapp.exe", L"eadesktop.exe",
+            L"origin.exe", L"galaxyclient.exe", L"gog galaxy.exe",
+            L"riotclientux.exe", L"riotclientservices.exe", L"playnite.desktopapp.exe",
+            L"nvidia overlay.exe", L"nvidia share.exe", L"nvcontainer.exe",
+            L"nvidia app.exe", L"geforce experience.exe", L"amdrsserv.exe",
+            L"radeonsoftware.exe", L"amdow.exe", L"amddvr.exe",
+            L"obs64.exe", L"obs32.exe", L"streamlabs obs.exe", L"xsplit.core.exe",
+            L"msiafterburner.exe", L"rtss.exe", L"rtsshooksloader64.exe",
+            L"librehardwaremonitor.exe", L"hwinfo64.exe", L"hwinfo32.exe",
+            L"cpuz.exe", L"gpuz.exe", L"lghub.exe", L"lghub_agent.exe",
+            L"icue.exe", L"armourycrate.exe", L"armourycrate.user.sessionhelper.exe",
+            L"nzxt cam.exe", L"razer synapse 3.exe", L"razercentral.exe",
+            L"wallpaper32.exe", L"wallpaper64.exe", L"webwallpaper32.exe",
+            L"lively.exe", L"translucenttb.exe", L"rainmeter.exe",
+            L"powertoys.exe", L"powertoys.fancyzones.exe", L"powertoys.powerlauncher.exe",
+            // Media & Viewer
+            L"vlc.exe", L"mpv.exe", L"mpc-hc64.exe", L"mpc-hc.exe",
+            L"potplayermini64.exe", L"wmplayer.exe", L"video.ui.exe",
+            L"photos.exe", L"microsoft.photos.exe", L"paint.exe",
+            L"mspaint.exe", L"irfanview.exe"
+        };
+        return kNonGame.find(base) != kNonGame.end();
+    }
+
+    inline bool IsNonGamePath(const std::wstring& fullLower) {
+        static const wchar_t* kPathMarkers[] = {
+            L"\\\\windows\\\\system32\\\\",
+            L"\\\\windows\\\\syswow64\\\\",
+            L"\\\\windows\\\\systemapps\\\\",
+            L"\\\\windows\\\\immersivecontrolpanel\\\\",
+            L"\\\\google\\\\chrome\\\\",
+            L"\\\\microsoft\\\\edge\\\\",
+            L"\\\\microsoft\\\\edgewebview\\\\",
+            L"\\\\mozilla firefox\\\\",
+            L"\\\\bravesoftware\\\\",
+            L"\\\\opera\\\\",
+            L"\\\\vivaldi\\\\",
+            L"\\\\discord\\\\",
+            L"\\\\spotify\\\\",
+            L"\\\\microsoft vs code\\\\",
+            L"\\\\telegram desktop\\\\"
+        };
+        for (const wchar_t* marker : kPathMarkers) {
+            if (fullLower.find(marker) != std::wstring::npos) return true;
+        }
+        return false;
+    }
+
+    inline bool IsIgnoredNonGameProcess(DWORD pid, bool gamesOnly, const std::vector<std::wstring>& customIgnore) {
         if (pid == 0 || pid == 4) return true;
         HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
         if (!hProc) return false;
@@ -2279,20 +2680,56 @@ namespace {
         DWORD len = MAX_PATH;
         bool ignored = false;
         if (QueryFullProcessImageNameW(hProc, 0, buf, &len) && len > 0) {
-            std::wstring full(buf, len);
-            size_t slash = full.find_last_of(L"\\\\/");
-            std::wstring base = (slash != std::wstring::npos) ? full.substr(slash + 1) : full;
-            for (auto& ch : base) ch = static_cast<wchar_t>(std::towlower(ch));
-            if (base == L"dwm.exe" || base == L"csrss.exe" || base == L"searchhost.exe" ||
-                base == L"shellexperiencehost.exe" || base == L"startmenuexperiencehost.exe" ||
-                base == L"textinputhost.exe" || base == L"lockapp.exe" || base == L"widgetservice.exe" ||
-                base == L"widgets.exe" || base == L"winlogon.exe" || base == L"sihost.exe" ||
-                base == L"applicationframehost.exe") {
+            std::wstring fullLower = ToLowerCopy(std::wstring(buf, len));
+            size_t slash = fullLower.find_last_of(L"\\\\/");
+            std::wstring base = (slash != std::wstring::npos) ? fullLower.substr(slash + 1) : fullLower;
+            if (IsSystemShellExe(base)) {
                 ignored = true;
+            } else if (gamesOnly && (IsNonGameExe(base) || IsNonGamePath(fullLower))) {
+                ignored = true;
+            } else {
+                for (const auto& entry : customIgnore) {
+                    if (!entry.empty() && base == entry) {
+                        ignored = true;
+                        break;
+                    }
+                }
             }
         }
         CloseHandle(hProc);
         return ignored;
+    }
+
+    struct GameWinSearch {
+        DWORD targetPid = 0;
+        bool found = false;
+    };
+
+    inline BOOL CALLBACK EnumGameWinProc(HWND hwnd, LPARAM lParam) {
+        auto* s = reinterpret_cast<GameWinSearch*>(lParam);
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+        DWORD wpid = 0;
+        GetWindowThreadProcessId(hwnd, &wpid);
+        if (wpid != s->targetPid) return TRUE;
+        if (GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+        LONG exStyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        if (exStyle & WS_EX_TOOLWINDOW) return TRUE;
+        RECT r{};
+        if (GetWindowRect(hwnd, &r)) {
+            int w = r.right - r.left;
+            int h = r.bottom - r.top;
+            if (w >= 640 && h >= 360) {
+                s->found = true;
+                return FALSE;
+            }
+        }
+        return TRUE;
+    }
+
+    inline bool HasVisibleGameWindow(DWORD pid) {
+        GameWinSearch s{ pid, false };
+        EnumWindows(EnumGameWinProc, reinterpret_cast<LPARAM>(&s));
+        return s.found;
     }
 
     std::vector<unsigned char> MakeEtwPropsBuffer(size_t nameChars) {
@@ -2319,6 +2756,9 @@ struct TelemetryCollector::EtwFpsState {
         ULONGLONG lastApiTickMs = 0;
         ULONGLONG lastDxgkTickMs = 0;
         ULONGLONG lastTickMs = 0;
+        ULONGLONG lastWinCheckMs = 0;
+        bool hasGameWin = false;
+        unsigned int checkedEpoch = 0;
         bool checked = false;
         bool ignored = false;
     };
@@ -2330,6 +2770,10 @@ struct TelemetryCollector::EtwFpsState {
     std::thread traceThread;
     std::mutex mu;
     std::unordered_map<DWORD, PidFrames> pids;
+    bool filterGamesOnly = true;
+    std::vector<std::wstring> filterIgnore;
+    std::wstring filterKey;
+    unsigned int filterEpoch = 1;
     std::atomic<bool> running{false};
     std::atomic<bool> accessDenied{false};
     DWORD lastRetryMs = 0;
@@ -2366,9 +2810,10 @@ struct TelemetryCollector::EtwFpsState {
 
         std::lock_guard<std::mutex> lk(self->mu);
         auto& st = self->pids[pid];
-        if (!st.checked) {
+        if (!st.checked || st.checkedEpoch != self->filterEpoch) {
             st.checked = true;
-            st.ignored = IsIgnoredSystemProcess(pid);
+            st.checkedEpoch = self->filterEpoch;
+            st.ignored = IsIgnoredNonGameProcess(pid, self->filterGamesOnly, self->filterIgnore);
         }
         if (st.ignored) {
             st.lastTickMs = tickMs;
@@ -2469,12 +2914,24 @@ struct TelemetryCollector::EtwFpsState {
         pids.clear();
     }
 
-    bool Sample(float& outFps, float& outLow1, float& outLow01, float& outFrametimeMs) {
+    void SyncFilter(const MonitorConfig& cfg) {
+        std::wstring nextKey = (cfg.fpsGamesOnly ? L"1|" : L"0|") + cfg.fpsIgnoreApps;
+        std::lock_guard<std::mutex> lk(mu);
+        if (nextKey != filterKey) {
+            filterKey = nextKey;
+            filterGamesOnly = cfg.fpsGamesOnly;
+            filterIgnore = ParseIgnoreApps(cfg.fpsIgnoreApps);
+            ++filterEpoch;
+        }
+    }
+
+    bool Sample(const MonitorConfig& cfg, float& outFps, float& outLow1, float& outLow01, float& outFrametimeMs) {
         outFps = 0.0f;
         outLow1 = 0.0f;
         outLow01 = 0.0f;
         outFrametimeMs = 0.0f;
         if (!running.load()) return false;
+        SyncFilter(cfg);
 
         DWORD fgPid = 0;
         HWND fgHwnd = GetForegroundWindow();
@@ -2569,12 +3026,20 @@ struct TelemetryCollector::EtwFpsState {
             }
         }
 
-        // 2. Falls Fokus auf Zweitmonitor/PC Monitor Studio liegt: aktivsten Spiel-/3D-Prozess waehlen
+        // 2. Falls Fokus auf Zweitmonitor/PC Monitor Studio/Browser liegt:
+        //    Nur echte, nicht-ignorierte Spielprozesse mit sichtbarem Fenster waehlen!
         bool found = false;
         size_t bestCount = 0;
         float bestFps = 0.0f, bestLow1 = 0.0f, bestLow01 = 0.0f, bestFt = 0.0f;
-        for (const auto& kv : pids) {
+        for (auto& kv : pids) {
             if (kv.first == selfPid || kv.second.ignored) continue;
+            if (filterGamesOnly) {
+                if (nowMs > kv.second.lastWinCheckMs && (nowMs - kv.second.lastWinCheckMs) > 1500ULL) {
+                    kv.second.lastWinCheckMs = nowMs;
+                    kv.second.hasGameWin = HasVisibleGameWindow(kv.first);
+                }
+                if (!kv.second.hasGameWin) continue;
+            }
             float f = 0.0f, l1 = 0.0f, l01 = 0.0f, ft = 0.0f;
             size_t cnt = 0;
             if (calcPid(kv.second, f, l1, l01, ft, cnt) && cnt >= 4) {
@@ -2612,13 +3077,13 @@ void TelemetryCollector::CloseEtwFps() {
     }
 }
 
-bool TelemetryCollector::SampleEtwFps(float& outFps, float& outLow1, float& outLow01, float& outFrametimeMs) {
+bool TelemetryCollector::SampleEtwFps(const MonitorConfig& cfg, float& outFps, float& outLow1, float& outLow01, float& outFrametimeMs) {
     if (!etw_) return false;
     if (!etw_->running.load()) {
         etw_->Start();
         if (!etw_->running.load()) return false;
     }
-    return etw_->Sample(outFps, outLow1, outLow01, outFrametimeMs);
+    return etw_->Sample(cfg, outFps, outLow1, outLow01, outFrametimeMs);
 }
 
 void TelemetryCollector::SampleTopProcesses(std::vector<ProcessMetric>& outProcs) {
@@ -2704,7 +3169,7 @@ void TelemetryCollector::SampleTopProcesses(std::vector<ProcessMetric>& outProcs
     outProcs = cachedTopProcs_;
 }
 
-bool TelemetryCollector::SampleRtssFps(float& outFps, float& outLow1) {
+bool TelemetryCollector::SampleRtssFps(const MonitorConfig& cfg, float& outFps, float& outLow1) {
     outFps = 0.0f;
     outLow1 = 0.0f;
     HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"RTSSSharedMemoryV2");
@@ -2733,6 +3198,7 @@ bool TelemetryCollector::SampleRtssFps(float& outFps, float& outLow1) {
         HWND fgHwnd = GetForegroundWindow();
         if (fgHwnd) GetWindowThreadProcessId(fgHwnd, &fgPid);
         DWORD now = GetTickCount();
+        std::vector<std::wstring> customIgnore = ParseIgnoreApps(cfg.fpsIgnoreApps);
 
         float bestFps = 0.0f;
         DWORD bestTime1 = 0;
@@ -2742,6 +3208,7 @@ bool TelemetryCollector::SampleRtssFps(float& outFps, float& outLow1) {
             const unsigned char* entry = base + static_cast<size_t>(appArrOffset) + static_cast<size_t>(i) * static_cast<size_t>(appEntrySize);
             DWORD pid = readU32(entry, 0);
             if (pid == 0) continue;
+            if (IsIgnoredNonGameProcess(pid, cfg.fpsGamesOnly, customIgnore)) continue;
             DWORD t0 = readU32(entry, 268);
             DWORD t1 = readU32(entry, 272);
             DWORD frames = readU32(entry, 276);
@@ -2846,7 +3313,7 @@ bool TelemetryCollector::TryQueryLibreHardwareMonitor(const MonitorConfig& cfg, 
     outFps = 0.0f;
     if (!cfg.lhmHttpEnabled) return false;
     DWORD nowMs = GetTickCount();
-    if (lhmBackoff_ && (nowMs - lastLhmFailMs_) < 15000u) return false;
+    if (lhmBackoff_ && (nowMs - lastLhmFailMs_) < 5000u) return false;
 
     bool isLocal = (cfg.lhmHost == L"127.0.0.1" || cfg.lhmHost == L"localhost" || cfg.lhmHost == L"::1");
     HINTERNET hSession = WinHttpOpen(
@@ -2854,7 +3321,7 @@ bool TelemetryCollector::TryQueryLibreHardwareMonitor(const MonitorConfig& cfg, 
         isLocal ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         nullptr, nullptr, 0);
     if (!hSession) { lhmBackoff_ = true; lastLhmFailMs_ = nowMs; return false; }
-    WinHttpSetTimeouts(hSession, 80, 80, 80, 120);
+    WinHttpSetTimeouts(hSession, 300, 300, 400, 600);
 
     HINTERNET hConnect = WinHttpConnect(hSession, cfg.lhmHost.c_str(), static_cast<INTERNET_PORT>(cfg.lhmPort), 0);
     if (!hConnect) { WinHttpCloseHandle(hSession); lhmBackoff_ = true; lastLhmFailMs_ = nowMs; return false; }
@@ -2869,7 +3336,7 @@ bool TelemetryCollector::TryQueryLibreHardwareMonitor(const MonitorConfig& cfg, 
             DWORD read = 0;
             if (WinHttpReadData(hRequest, &chunk[0], avail, &read)) body.append(chunk.data(), read);
             else break;
-            if (body.size() > 1024 * 1024) break;
+            if (body.size() > 2 * 1024 * 1024) break;
         }
     }
     WinHttpCloseHandle(hRequest);
@@ -2943,7 +3410,182 @@ bool TelemetryCollector::TryQueryLibreHardwareMonitor(const MonitorConfig& cfg, 
     if (flags.foundFps && flags.fps > 0.0f) {
         outFps = flags.fps;
     }
-    return flags.foundTemp || flags.foundVramUsed || flags.foundGpuFanRpm || flags.foundGpuFanPct || flags.foundFps || !flags.driveTemps.empty();
+    return flags.foundTemp || flags.foundVramUsed || flags.foundGpuFanRpm || flags.foundGpuFanPct || flags.foundVolt || flags.foundFps || !flags.driveTemps.empty();
+}
+
+namespace {
+#pragma pack(push, 1)
+    struct HwinfoSm2Header {
+        DWORD dwSignature;
+        DWORD dwVersion;
+        DWORD dwRevision;
+        long long pollTime;
+        DWORD dwOffsetOfSensorSection;
+        DWORD dwSizeOfSensorElement;
+        DWORD dwNumSensorElements;
+        DWORD dwOffsetOfReadingSection;
+        DWORD dwSizeOfReadingElement;
+        DWORD dwNumReadingElements;
+    };
+
+    struct HwinfoSm2Sensor {
+        DWORD dwSensorID;
+        DWORD dwSensorInst;
+        char szSensorNameOrig[128];
+        char szSensorNameUser[128];
+    };
+
+    struct HwinfoSm2Reading {
+        int tReading;
+        DWORD dwSensorIndex;
+        DWORD dwReadingID;
+        char szLabelOrig[128];
+        char szLabelUser[128];
+        char szUnit[16];
+        double Value;
+        double ValueMin;
+        double ValueMax;
+        double ValueAvg;
+    };
+#pragma pack(pop)
+
+    std::string FixedCStrLower(const char* buf, size_t maxLen) {
+        size_t n = strnlen(buf, maxLen);
+        return ToLowerAscii(std::string(buf, n));
+    }
+}
+
+bool TelemetryCollector::TryQueryHwinfoSharedMemory(TelemetrySnapshot& out) {
+    HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Global\\\\HWiNFO_SENS_SM2");
+    if (!hMap) hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"HWiNFO_SENS_SM2");
+    if (!hMap) return false;
+
+    const BYTE* view = static_cast<const BYTE*>(MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0));
+    if (!view) {
+        CloseHandle(hMap);
+        return false;
+    }
+
+    MEMORY_BASIC_INFORMATION mbi{};
+    size_t regionSize = (VirtualQuery(view, &mbi, sizeof(mbi)) == sizeof(mbi)) ? mbi.RegionSize : 0;
+    if (regionSize < sizeof(HwinfoSm2Header)) {
+        UnmapViewOfFile(view);
+        CloseHandle(hMap);
+        return false;
+    }
+
+    const auto* hdr = reinterpret_cast<const HwinfoSm2Header*>(view);
+    if (hdr->dwSignature != 0x53695748u || hdr->dwSizeOfSensorElement < sizeof(HwinfoSm2Sensor) ||
+        hdr->dwSizeOfReadingElement < sizeof(HwinfoSm2Reading) || hdr->dwNumReadingElements == 0) {
+        UnmapViewOfFile(view);
+        CloseHandle(hMap);
+        return false;
+    }
+
+    const size_t sensorEnd = static_cast<size_t>(hdr->dwOffsetOfSensorSection) +
+                             static_cast<size_t>(hdr->dwSizeOfSensorElement) * static_cast<size_t>(hdr->dwNumSensorElements);
+    const size_t readingEnd = static_cast<size_t>(hdr->dwOffsetOfReadingSection) +
+                              static_cast<size_t>(hdr->dwSizeOfReadingElement) * static_cast<size_t>(hdr->dwNumReadingElements);
+    if (sensorEnd > regionSize || readingEnd > regionSize) {
+        UnmapViewOfFile(view);
+        CloseHandle(hMap);
+        return false;
+    }
+
+    bool needCpuVolt = (out.cpuVoltageV <= 0.05f);
+    bool needGpuVolt = (out.gpuVoltageV <= 0.05f);
+    bool needTemps = !out.hasLiveTempSensor;
+    bool foundCpuVoltPref = false;
+    bool foundAny = false;
+    float fallbackCpuVid = 0.0f;
+
+    for (DWORD i = 0; i < hdr->dwNumReadingElements; ++i) {
+        const auto* r = reinterpret_cast<const HwinfoSm2Reading*>(
+            view + hdr->dwOffsetOfReadingSection + static_cast<size_t>(i) * hdr->dwSizeOfReadingElement);
+        if (r->dwSensorIndex >= hdr->dwNumSensorElements) continue;
+        const auto* s = reinterpret_cast<const HwinfoSm2Sensor*>(
+            view + hdr->dwOffsetOfSensorSection + static_cast<size_t>(r->dwSensorIndex) * hdr->dwSizeOfSensorElement);
+
+        std::string sName = FixedCStrLower(s->szSensorNameOrig, sizeof(s->szSensorNameOrig));
+        std::string lbl = FixedCStrLower(r->szLabelOrig, sizeof(r->szLabelOrig));
+        double val = r->Value;
+
+        bool isCpuSensor = (sName.find("cpu") != std::string::npos || sName.find("ryzen") != std::string::npos ||
+                            sName.find("intel") != std::string::npos || sName.find("enhanced") != std::string::npos);
+        bool isGpuSensor = (sName.find("gpu") != std::string::npos || sName.find("radeon") != std::string::npos ||
+                            sName.find("geforce") != std::string::npos || sName.find("nvidia") != std::string::npos ||
+                            sName.find("rx ") != std::string::npos || sName.find("rtx ") != std::string::npos);
+        bool isMbSensor = (sName.find("asus") != std::string::npos || sName.find("gigabyte") != std::string::npos ||
+                           sName.find("msi") != std::string::npos || sName.find("asrock") != std::string::npos ||
+                           sName.find("nuvoton") != std::string::npos || sName.find("motherboard") != std::string::npos ||
+                           sName.find("ite ") != std::string::npos || sName.find("ec ") != std::string::npos);
+
+        // tReading: 1=TEMP, 2=VOLT, 3=FAN, 5=POWER
+        if (r->tReading == 2 && val > 0.35 && val < 2.2) {
+            if (needCpuVolt && (isCpuSensor || isMbSensor)) {
+                bool isExc = (lbl.find("soc") != std::string::npos || lbl.find("misc") != std::string::npos ||
+                              lbl.find("vddio") != std::string::npos || lbl.find("vddg") != std::string::npos ||
+                              lbl.find("vddp") != std::string::npos || lbl.find("dram") != std::string::npos ||
+                              lbl.find("mem") != std::string::npos || lbl.find("gpu") != std::string::npos ||
+                              lbl.find("igpu") != std::string::npos || lbl.find("3v") != std::string::npos ||
+                              lbl.find("5v") != std::string::npos || lbl.find("12v") != std::string::npos ||
+                              lbl.find("vbat") != std::string::npos || lbl.find("avcc") != std::string::npos ||
+                              lbl.find("vsb") != std::string::npos || lbl.find("vtt") != std::string::npos);
+                if (!isExc) {
+                    bool isVid = (lbl.find("vid") != std::string::npos);
+                    bool isPref = !isVid && (lbl.find("vddcr_vdd") != std::string::npos || lbl.find("vddcr vdd") != std::string::npos ||
+                                             lbl.find("svi3") != std::string::npos || lbl.find("svi2") != std::string::npos ||
+                                             lbl.find("vcore") != std::string::npos || lbl.find("cpu core voltage") != std::string::npos ||
+                                             lbl.find("core voltage") != std::string::npos || lbl.find("cpu core") != std::string::npos);
+                    if (isPref && !foundCpuVoltPref) {
+                        out.cpuVoltageV = static_cast<float>(val);
+                        foundCpuVoltPref = true;
+                        foundAny = true;
+                    } else if (isVid && isCpuSensor && fallbackCpuVid <= 0.05f &&
+                               (lbl.find("avg") != std::string::npos || lbl.find("effective") != std::string::npos ||
+                                lbl.find("core 0") != std::string::npos || lbl.find("core #1") != std::string::npos || lbl.find("cpu") != std::string::npos)) {
+                        fallbackCpuVid = static_cast<float>(val);
+                    }
+                }
+            }
+            if (needGpuVolt && isGpuSensor) {
+                bool isGpuExc = (lbl.find("mem") != std::string::npos || lbl.find("vram") != std::string::npos || lbl.find("soc") != std::string::npos);
+                if (!isGpuExc && (lbl.find("gpu core") != std::string::npos || lbl.find("vddgfx") != std::string::npos ||
+                                  lbl.find("vddc") != std::string::npos || lbl.find("core voltage") != std::string::npos ||
+                                  lbl.find("gpu voltage") != std::string::npos)) {
+                    out.gpuVoltageV = static_cast<float>(val);
+                    foundAny = true;
+                }
+            }
+        } else if (needTemps && r->tReading == 1 && val > 10.0 && val < 120.0) {
+            if (isCpuSensor && (lbl.find("tctl") != std::string::npos || lbl.find("package") != std::string::npos)) {
+                out.cpuTempC = static_cast<float>(val);
+                out.hasLiveTempSensor = true;
+                foundAny = true;
+            } else if (isGpuSensor && (lbl.find("hot spot") != std::string::npos || lbl.find("junction") != std::string::npos)) {
+                out.gpuHotspotC = static_cast<float>(val);
+                out.hasLiveTempSensor = true;
+                foundAny = true;
+            } else if (isGpuSensor && (lbl.find("gpu temp") != std::string::npos || lbl.find("gpu core") != std::string::npos)) {
+                out.gpuTempC = static_cast<float>(val);
+                out.hasLiveTempSensor = true;
+                foundAny = true;
+            } else if (isMbSensor && (lbl.find("motherboard") != std::string::npos || lbl == "system")) {
+                out.boardTempC = static_cast<float>(val);
+                out.hasLiveTempSensor = true;
+                foundAny = true;
+            }
+        }
+    }
+
+    if (needCpuVolt && !foundCpuVoltPref && fallbackCpuVid > 0.4f) {
+        out.cpuVoltageV = fallbackCpuVid;
+        foundAny = true;
+    }
+
+    UnmapViewOfFile(view);
+    CloseHandle(hMap);
+    return foundAny;
 }
 
 void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out) {
@@ -3030,6 +3672,14 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
     }
 
     SampleNetwork(elapsedSec, out.netDownKbs, out.netUpKbs);
+    SamplePings(cfg, out.netPingLocalMs, out.netPingCfMs, out.netPingGoogleMs);
+    out.netPingMs = (out.netPingCfMs > 0) ? out.netPingCfMs : out.netPingGoogleMs;
+    if (cfg.showNetIp && !cfg.hideIp) {
+        RefreshPublicIpAsync();
+        out.publicIpAddress = GetCachedPublicIp();
+    } else {
+        out.publicIpAddress = cfg.hideIp ? L"***.***.***.***" : L"";
+    }
     SampleDiskIo(out.diskReadMbs, out.diskWriteMbs);
 
     // Festplatten alle 10 Sek. aktualisieren (spart Disk-I/O & CPU waehrend Spielen!)
@@ -3043,7 +3693,23 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
 
     // 5. LibreHardwareMonitor ueberschreibt mit exakten AMD/Intel/NVIDIA Sensoren (Temp, Power, Clock, Fan, VRAM, FPS!)
     float lhmFps = 0.0f;
-    TryQueryLibreHardwareMonitor(cfg, out, lhmFps);
+    bool lhmOk = TryQueryLibreHardwareMonitor(cfg, out, lhmFps);
+
+    // 5b. Fallback: HWiNFO64 Shared Memory (falls aktiv — ideal fuer AM5 Ryzen SVI3 Vcore/VDDCR_VDD!)
+    bool hwinfoOk = false;
+    if (out.cpuVoltageV <= 0.05f || out.gpuVoltageV <= 0.05f || !out.hasLiveTempSensor) {
+        hwinfoOk = TryQueryHwinfoSharedMemory(out);
+    }
+
+    if (lhmOk) {
+        out.diagSensorBridge = (out.cpuVoltageV > 0.05f) ? L"LHM OK" : L"LHM OK (ohne V)";
+    } else if (hwinfoOk) {
+        out.diagSensorBridge = (out.cpuVoltageV > 0.05f) ? L"HWiNFO OK" : L"HWiNFO OK (ohne V)";
+    } else if (!cfg.lhmHttpEnabled) {
+        out.diagSensorBridge = L"AUS (deaktiviert)";
+    } else {
+        out.diagSensorBridge = L"AUS (LHM/HWiNFO nicht aktiv)";
+    }
 
     // 6. Echte FPS-Messung (OHNE RTSS!):
     //    Prioritaet: Natives Windows ETW (DXGI + D3D9) -> RTSS Shared Memory V2 -> LHM -> Windows DWM Fallback
@@ -3053,13 +3719,13 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
     float etwFtMs = 0.0f;
     float rtssFps = 0.0f;
     float rtssLow1 = 0.0f;
-    if (SampleEtwFps(etwFps, etwLow1, etwLow01, etwFtMs)) {
+    if (SampleEtwFps(cfg, etwFps, etwLow1, etwLow01, etwFtMs)) {
         out.fps = etwFps;
         out.fpsLow1 = etwLow1;
         out.fpsLow01 = etwLow01;
         out.frametimeMs = etwFtMs;
         out.fpsSource = L"ETW";
-    } else if (SampleRtssFps(rtssFps, rtssLow1)) {
+    } else if (SampleRtssFps(cfg, rtssFps, rtssLow1)) {
         out.fps = rtssFps;
         out.fpsLow1 = rtssLow1;
         out.fpsLow01 = rtssLow1 > 0.0f ? (rtssLow1 * 0.85f) : 0.0f;
@@ -3069,10 +3735,16 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
         out.fps = lhmFps;
         out.frametimeMs = lhmFps > 0.1f ? (1000.0f / lhmFps) : 0.0f;
         out.fpsSource = L"LHM";
-    } else {
+    } else if (!cfg.fpsGamesOnly) {
         out.fps = SampleDwmFps(nowMs, out.monitorRefreshHz, out.gpuLoad);
         out.frametimeMs = out.fps > 0.1f ? (1000.0f / out.fps) : 0.0f;
         out.fpsSource = out.fps > 0.0f ? L"DWM" : L"";
+    } else {
+        out.fps = 0.0f;
+        out.fpsLow1 = 0.0f;
+        out.fpsLow01 = 0.0f;
+        out.frametimeMs = 0.0f;
+        out.fpsSource = L"";
     }
     out.fpsEtwActive = (etw_ != nullptr && etw_->running.load());
     out.fpsEtwNeedsAdmin = (etw_ != nullptr && etw_->accessDenied.load());
@@ -3091,6 +3763,7 @@ void TelemetryCollector::Update(const MonitorConfig& cfg, TelemetrySnapshot& out
 
     peakObservedCpuClock_ = std::max(peakObservedCpuClock_, out.cpuClockMhz);
     peakObservedGpuClock_ = std::max(peakObservedGpuClock_, out.gpuClockMhz);
+    out.cpuMaxClockMhz = (cfg.cpuMaxClockMhz > 100.0f) ? cfg.cpuMaxClockMhz : std::max(baseClockMhz_, peakObservedCpuClock_);
 
     out.cpuPeakTempC = std::max(out.cpuPeakTempC, out.cpuTempC);
     out.gpuPeakTempC = std::max(out.gpuPeakTempC, out.gpuTempC);
@@ -3466,10 +4139,11 @@ void SensorRenderer::EnsureBackgroundImage(const MonitorConfig& cfg) {
 }
 
 void SensorRenderer::DrawAmbientBackdrop(const MonitorConfig& cfg) {
-    target_->Clear(ToD2D(cfg.background));
+    float bgAlphaFactor = std::clamp(cfg.bgOpacity, 0, 100) / 100.0f;
+    target_->Clear(ToD2D(cfg.background, bgAlphaFactor));
     auto drawGlow = [&](float cx, float cy, float rx, float ry, const ColorRGB& col, float alpha) {
         D2D1_GRADIENT_STOP gs[2] = {
-            { 0.0f, ToD2D(col, alpha) },
+            { 0.0f, ToD2D(col, alpha * bgAlphaFactor) },
             { 1.0f, ToD2D(col, 0.0f) }
         };
         ID2D1GradientStopCollection* stops = nullptr;
@@ -3493,7 +4167,7 @@ void SensorRenderer::DrawAmbientBackdrop(const MonitorConfig& cfg) {
         drawGlow(BASE_W * 0.84f, BASE_H * 0.22f, BASE_W * 0.60f, BASE_H * 0.55f, {0.388f, 0.400f, 0.945f}, 0.16f);
         drawGlow(BASE_W * 0.50f, BASE_H * 0.92f, BASE_W * 0.58f, BASE_H * 0.50f, cfg.fpsColor, 0.14f);
     } else if (cfg.designStyle == "industrial") {
-        brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.025f));
+        brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.025f * bgAlphaFactor));
         for (float x = 0.0f; x <= BASE_W; x += 48.0f) {
             target_->DrawLine(D2D1::Point2F(x, 0.0f), D2D1::Point2F(x, BASE_H), brush_, 1.0f);
         }
@@ -3524,7 +4198,8 @@ void SensorRenderer::DrawCard(const D2D1_RECT_F& rect, const MonitorConfig& cfg)
     const bool isIndustrial = (cfg.designStyle == "industrial");
 
     D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, cfg.cardRadius, cfg.cardRadius);
-    float bgAlpha = isGlass ? 0.72f : (isApex ? 0.90f : 1.0f);
+    float bgAlphaFactor = std::clamp(cfg.bgOpacity, 0, 100) / 100.0f;
+    float bgAlpha = (isGlass ? 0.72f : (isApex ? 0.90f : 1.0f)) * bgAlphaFactor;
     brush_->SetColor(ToD2D(cfg.cardBg, bgAlpha));
     target_->FillRoundedRectangle(rr, brush_);
 
@@ -4316,7 +4991,8 @@ void SensorRenderer::RenderMiniOverlay(const MonitorConfig& cfg, const Telemetry
     target_ = hwndTarget_;
     hwndTarget_->BeginDraw();
     hwndTarget_->SetTransform(D2D1::Matrix3x2F::Identity());
-    hwndTarget_->Clear(ToD2D(cfg.background));
+    float bgAlphaFactor = std::clamp(cfg.bgOpacity, 0, 100) / 100.0f;
+    hwndTarget_->Clear(ToD2D(cfg.background, bgAlphaFactor));
 
     D2D1_SIZE_F win = hwndTarget_->GetSize();
     lastScaleX_ = 1.0f;
@@ -4326,7 +5002,7 @@ void SensorRenderer::RenderMiniOverlay(const MonitorConfig& cfg, const Telemetry
 
     D2D1_RECT_F frame = D2D1::RectF(4.0f, 4.0f, std::max(60.0f, win.width - 4.0f), std::max(40.0f, win.height - 4.0f));
     D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(frame, std::min(12.0f, cfg.cardRadius), std::min(12.0f, cfg.cardRadius));
-    brush_->SetColor(ToD2D(cfg.cardBg));
+    brush_->SetColor(ToD2D(cfg.cardBg, bgAlphaFactor));
     hwndTarget_->FillRoundedRectangle(rr, brush_);
     brush_->SetColor(ToD2D(cfg.cardBorder));
     hwndTarget_->DrawRoundedRectangle(rr, brush_, std::max(1.0f, cfg.borderWidth));
@@ -4520,20 +5196,20 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
             D2D1_RECT_F cTopL = D2D1::RectF(clockX, topRowY, clockX + clockW, topRowY + topH);
             DrawCard(cTopL, cfg);
 
-            float clockRight = cTopL.left + (cfg.showSeconds ? 360.0f : 335.0f);
+            float clockRight = cTopL.left + (cfg.showSeconds ? 350.0f : 312.0f);
             bool hasClockDetails = cfg.showClockDate || cfg.showVolume || cfg.showMotherboard || cfg.showBoardTemp;
             if (!hasClockDetails) clockRight = cTopL.right - 36.0f;
-            DrawTextStr(data.timeStr, D2D1::RectF(cTopL.left + 36, cTopL.top + 16, clockRight, cTopL.bottom - 16), cfg.showSeconds ? fmtClockSec_ : fmtClock_, cfg.textPrimary);
+            DrawTextStr(data.timeStr, D2D1::RectF(cTopL.left + 34, cTopL.top + 16, clockRight, cTopL.bottom - 16), cfg.showSeconds ? fmtClockSec_ : fmtClock_, cfg.textPrimary);
 
             if (hasClockDetails) {
-                float divX = clockRight + 22.0f;
+                float divX = clockRight + 16.0f;
                 float divTop = cTopL.top + topH * 0.16f;
                 float divBot = cTopL.bottom - topH * 0.16f;
                 brush_->SetColor(ToD2D(cfg.textPrimary, 0.08f));
                 target_->DrawLine(D2D1::Point2F(divX, divTop), D2D1::Point2F(divX, divBot), brush_, 1.0f);
 
-                float rx0 = divX + 28.0f;
-                float rx1 = cTopL.right - 36.0f;
+                float rx0 = divX + 20.0f;
+                float rx1 = cTopL.right - 32.0f;
 
                 if (cfg.showClockDate) {
                     DrawTextStr(data.dateStr, D2D1::RectF(rx0, cTopL.top + 28, rx0 + 200.0f, cTopL.top + 74), fmtValue_, cfg.textPrimary);
@@ -4547,11 +5223,11 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
                     }
                 }
                 if (cfg.showMotherboard) {
-                    DrawTextStr(data.motherboardName, D2D1::RectF(rx0, cTopL.bottom - 72, rx1 - 92.0f, cTopL.bottom - 26), fmtSmall_, cfg.textMuted);
+                    DrawTextStr(data.motherboardName, D2D1::RectF(rx0, cTopL.bottom - 72, rx1 - 82.0f, cTopL.bottom - 26), fmtSmall_, cfg.textMuted);
                 }
                 if (cfg.showBoardTemp) {
                     swprintf_s(buf, L"%d°C", static_cast<int>(std::round(data.boardTempC)));
-                    DrawTextStr(buf, D2D1::RectF(rx1 - 90.0f, cTopL.bottom - 72, rx1, cTopL.bottom - 26), fmtValueBoldRight_, cfg.textPrimary);
+                    DrawTextStr(buf, D2D1::RectF(rx1 - 82.0f, cTopL.bottom - 72, rx1, cTopL.bottom - 26), fmtValueBoldRight_, cfg.textPrimary);
                 }
             }
         }
@@ -4590,7 +5266,7 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
             } else if (data.fpsEtwNeedsAdmin) {
                 DrawTextStr(L"ADMIN=ETW", D2D1::RectF(cTopR.left + 36 + fpsNumW + 10.0f, cTopR.top + 80, cTopR.left + 332.0f, cTopR.top + 102), fmtTiny_, cfg.barWarn, 0.9f);
             } else if (data.fpsEtwActive) {
-                DrawTextStr(L"ETW", D2D1::RectF(cTopR.left + 36 + fpsNumW + 10.0f, cTopR.top + 80, cTopR.left + 320.0f, cTopR.top + 102), fmtTiny_, cfg.fpsColor, 0.7f);
+                DrawTextStr(cfg.fpsGamesOnly ? L"ETW · SPIEL" : L"ETW", D2D1::RectF(cTopR.left + 36 + fpsNumW + 10.0f, cTopR.top + 80, cTopR.left + 332.0f, cTopR.top + 102), fmtTiny_, cfg.fpsColor, 0.7f);
             }
 
             if (cfg.showMonitorHz || cfg.showVramTop) {
@@ -4660,8 +5336,9 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
             float cpuTitleRight = (isEnhanced && cfg.showPeakValues) ? (cCpu.right - 140.0f) : (cCpu.right - 40.0f);
             DrawTextStr(data.cpuName, D2D1::RectF(cpuTitleX, cCpu.top + 24, cpuTitleRight, cCpu.top + 66), fmtTitle_, cfg.textPrimary);
             std::wstring cpuSub = L"Prozessor";
-            if (cfg.cpuMaxClockMhz > 100.0f) {
-                cpuSub += L"  ·  Max " + std::to_wstring(static_cast<int>(std::round(cfg.cpuMaxClockMhz))) + L" MHz";
+            float cpuMaxDisp = (data.cpuMaxClockMhz > 100.0f) ? data.cpuMaxClockMhz : cfg.cpuMaxClockMhz;
+            if (cpuMaxDisp > 100.0f) {
+                cpuSub += L"  ·  Max " + std::to_wstring(static_cast<int>(std::round(cpuMaxDisp))) + L" MHz";
             }
             if (cfg.showVoltages && data.cpuVoltageV > 0.05f) {
                 wchar_t vbuf[32] = {};
@@ -4922,7 +5599,11 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
             }
             DrawTextStr(L"Netzwerk", D2D1::RectF(netTitleX, cNet.top + 18, netTitleX + 180, cNet.top + 66), fmtTitleLarge_, cfg.textPrimary);
             if (cfg.showNetIp) {
-                DrawTextStr(data.ipAddress, D2D1::RectF(netTitleX + 150, cNet.top + 22, cNet.right - 30, cNet.top + 64), fmtSmallRight_, cfg.textMuted);
+                std::wstring lanTxt = L"LAN  " + data.ipAddress;
+                std::wstring wanVal = data.publicIpAddress.empty() ? L"..." : data.publicIpAddress;
+                std::wstring wanTxt = L"WAN  " + wanVal;
+                DrawTextStr(lanTxt, D2D1::RectF(netTitleX + 145, cNet.top + 12, cNet.right - 28, cNet.top + 34), fmtTinyRight_, cfg.textMuted);
+                DrawTextStr(wanTxt, D2D1::RectF(netTitleX + 145, cNet.top + 36, cNet.right - 28, cNet.top + 58), fmtTinyRight_, cfg.textPrimary);
             }
 
             wchar_t downVal[32] = {}, upVal[32] = {};
@@ -4943,12 +5624,40 @@ void SensorRenderer::Render(const MonitorConfig& cfg, const TelemetrySnapshot& d
                 DrawTextStr(upVal, D2D1::RectF(cNet.left + 32, rowY + 18, cNet.left + 132, rowY + 56), fmtValueBold_, cfg.textPrimary);
                 DrawTextStr(upUnit, D2D1::RectF(cNet.left + 130, rowY + 22, cNet.left + 214, rowY + 54), fmtSmallBold_, cfg.netUp);
             }
-            if (isEnhanced && cfg.showNetSparkline) {
-                float spX0 = cNet.left + 228.0f;
-                float spX1 = cNet.right - 30.0f;
-                if (spX1 - spX0 > 100.0f) {
-                    DrawNetSparkline(D2D1::RectF(spX0, cNet.bottom - 118.0f, spX1, cNet.bottom - 44.0f), data.netHistoryDown, data.netHistoryUp, cfg);
+
+            float rightX0 = cNet.left + 228.0f;
+            float rightX1 = cNet.right - 28.0f;
+            float rightW = rightX1 - rightX0;
+            if (rightW > 180.0f) {
+                const float pGap = 8.0f;
+                const float pW = (rightW - pGap * 2.0f) / 3.0f;
+                const float pTop = cNet.top + 86.0f;
+                const float pBot = pTop + 46.0f;
+                struct PingSlot { const wchar_t* label; int ms; int warn; int crit; };
+                PingSlot slots[3] = {
+                    { L"LOKAL",      data.netPingLocalMs,  8,  25 },
+                    { L"CF 1.1.1.1", data.netPingCfMs,     35, 80 },
+                    { L"GOOGLE",     data.netPingGoogleMs, 35, 80 },
+                };
+                for (int i = 0; i < 3; ++i) {
+                    float px0 = rightX0 + static_cast<float>(i) * (pW + pGap);
+                    D2D1_RECT_F pr = D2D1::RectF(px0, pTop, px0 + pW, pBot);
+                    brush_->SetColor(ToD2D(cfg.textPrimary, 0.035f));
+                    target_->FillRoundedRectangle(D2D1::RoundedRect(pr, 6.0f, 6.0f), brush_);
+                    brush_->SetColor(ToD2D(cfg.cardBorder, 0.85f));
+                    target_->DrawRoundedRectangle(D2D1::RoundedRect(pr, 6.0f, 6.0f), brush_, 1.0f);
+                    DrawTextStr(slots[i].label, D2D1::RectF(px0 + 8.0f, pTop + 5.0f, px0 + pW - 6.0f, pTop + 21.0f), fmtTiny_, cfg.textMuted);
+                    if (slots[i].ms > 0) {
+                        swprintf_s(buf, L"%d ms", slots[i].ms);
+                        ColorRGB pCol = (slots[i].ms < slots[i].warn) ? cfg.barGood : ((slots[i].ms < slots[i].crit) ? cfg.barWarn : cfg.barCrit);
+                        DrawTextStr(buf, D2D1::RectF(px0 + 8.0f, pTop + 21.0f, px0 + pW - 6.0f, pBot - 4.0f), fmtSmallBold_, pCol);
+                    } else {
+                        DrawTextStr(L"—", D2D1::RectF(px0 + 8.0f, pTop + 21.0f, px0 + pW - 6.0f, pBot - 4.0f), fmtSmallBold_, cfg.textMuted);
+                    }
                 }
+            }
+            if (isEnhanced && cfg.showNetSparkline && rightW > 100.0f) {
+                DrawNetSparkline(D2D1::RectF(rightX0, cNet.bottom - 102.0f, rightX1, cNet.bottom - 28.0f), data.netHistoryDown, data.netHistoryUp, cfg);
             }
         }
 
@@ -5484,7 +6193,7 @@ namespace {
             cfg.showVramBar = true;
             cfg.showPeakValues = true;
             cfg.showMemClock = true;
-            cfg.showVoltages = true;
+            cfg.showVoltages = false;
             cfg.showTempSparkline = true;
             cfg.tempAlertsEnabled = true;
             cfg.tempAlertHighlight = true;
@@ -5540,7 +6249,7 @@ namespace {
             cfg.showVramBar = true;
             cfg.showPeakValues = true;
             cfg.showMemClock = true;
-            cfg.showVoltages = true;
+            cfg.showVoltages = false;
             cfg.showTempSparkline = true;
             cfg.tempAlertsEnabled = true;
             cfg.tempAlertHighlight = true;
@@ -6586,9 +7295,11 @@ float SettingsWindow::RenderDesignTab(float x, float y, float w) {
         y += 58.0f;
     }
 
-    DrawSectionTitle(L"Transparenz & Hintergrundbild", x, y, w);
+    DrawSectionTitle(L"Transparenz & Deckkraft", x, y, w);
     y += 26.0f;
-    DrawIntStepperRow(L"Fenster-Deckkraft", &workingCfg_.windowOpacity, 35, 100, 5, L" %", x, y, w, 20);
+    DrawIntStepperRow(L"Hintergrund-Deckkraft", &workingCfg_.bgOpacity, 0, 100, 5, L" %", x, y, w, 24);
+    y += 38.0f;
+    DrawIntStepperRow(L"Panel-Deckkraft (gesamt)", &workingCfg_.windowOpacity, 20, 100, 5, L" %", x, y, w, 20);
     y += 38.0f;
     DrawIntStepperRow(L"Bild-Deckkraft", &workingCfg_.bgImageOpacity, 0, 100, 5, L" %", x, y, w, 21);
     y += 40.0f;
@@ -6768,6 +7479,7 @@ float SettingsWindow::RenderDisplayTab(float x, float y, float w) {
     sw(L"Pos. & Monitor merken", &workingCfg_.rememberPosition);
     sw(L"Tray-Icon aktivieren", &workingCfg_.enableTrayIcon);
     sw(L"In Tray schließen", &workingCfg_.closeToTray);
+    sw(L"Nur im Tray (Taskleiste aus)", &workingCfg_.hideFromTaskbar);
     sw(L"Autostart mit Windows", &workingCfg_.autostart);
     sw(L"Mini-Overlay (F10)", &workingCfg_.miniOverlay);
     sw(L"Click-Through beim Spielen (F8)", &workingCfg_.clickThrough);
@@ -6777,6 +7489,7 @@ float SettingsWindow::RenderDisplayTab(float x, float y, float w) {
         y += 38.0f;
     }
     sw(L"Admin beim Start", &workingCfg_.requireAdmin);
+    sw(L"FPS nur in Spielen (Browser aus)", &workingCfg_.fpsGamesOnly);
     return y + 8.0f;
 }
 `;
@@ -6869,24 +7582,28 @@ float SettingsWindow::RenderHardwareTab(float x, float y, float w) {
     y += 26.0f;
     DrawIntStepperRow(L"LHM Port", &workingCfg_.lhmPort, 1, 65535, 1, L"", x, y, w, 10); y += 38.0f;
     DrawIntStepperRow(L"Update (ms)", &workingCfg_.refreshMs, 250, 5000, 250, L" ms", x, y, w, 11); y += 38.0f;
+    DrawIntStepperRow(L"Ping-Intervall", &workingCfg_.pingIntervalSec, 5, 300, 5, L" s", x, y, w, 23); y += 38.0f;
     DrawFloatStepperRow(L"GPU Max-Fan", &workingCfg_.gpuMaxFanRpm, 500.0f, 8000.0f, 100.0f, L"%.0f RPM", x, y, w); y += 46.0f;
 
     DrawCard(D2D1::RectF(x, y, x + w, y + 66.0f), PalSurface(), PalBorder(), 10.0f);
-    DrawTextLine(L"Hinweis: Für exakte CPU/GPU/Hotspot-Temperaturen & Lüfter-RPM", D2D1::RectF(x + 12.0f, y + 8.0f, x + w - 12.0f, y + 28.0f), fmtSmall_, PalMuted());
-    DrawTextLine(L"LibreHardwareMonitor starten → Remote Web Server aktivieren.", D2D1::RectF(x + 12.0f, y + 28.0f, x + w - 12.0f, y + 54.0f), fmtSmall_, PalDim());
+    DrawTextLine(L"Hinweis: Für exakte CPU/GPU/Volt/Temp-Werte & Lüfter-RPM", D2D1::RectF(x + 12.0f, y + 8.0f, x + w - 12.0f, y + 28.0f), fmtSmall_, PalMuted());
+    DrawTextLine(L"LibreHardwareMonitor (Web Server) oder HWiNFO64 (Shared Memory) aktivieren.", D2D1::RectF(x + 12.0f, y + 28.0f, x + w - 12.0f, y + 54.0f), fmtSmall_, PalDim());
     y += 80.0f;
 
     DrawSectionTitle(L"System-Diagnose & Benchmark", x, y, w);
     y += 26.0f;
-    DrawCard(D2D1::RectF(x, y, x + w, y + 66.0f), PalSurface(), PalBorder(), 10.0f);
+    DrawCard(D2D1::RectF(x, y, x + w, y + 88.0f), PalSurface(), PalBorder(), 10.0f);
     std::wstring fpsSrcTxt = snapshot_.fpsSource.empty() ? L"Keine (ADMIN=ETW)" : snapshot_.fpsSource;
     std::wstring gpuBkTxt  = snapshot_.diagGpuBackend.empty() ? L"PDH/DXGI" : snapshot_.diagGpuBackend;
+    std::wstring bridgeTxt = snapshot_.diagSensorBridge.empty() ? L"AUS" : snapshot_.diagSensorBridge;
     std::wstring diagLine1 = L"FPS-Quelle: " + fpsSrcTxt + L"   ·   GPU-Backend: " + gpuBkTxt;
-    std::wstring diagLine2 = std::wstring(L"Admin: ") + (isAdmin_ ? L"Ja" : L"Nein") +
+    std::wstring diagLine2 = L"Sensor-Bridge: " + bridgeTxt;
+    std::wstring diagLine3 = std::wstring(L"Admin: ") + (isAdmin_ ? L"Ja" : L"Nein") +
                              L"   ·   Hotkeys: F8 Click-Through · F9 CSV-Benchmark";
     DrawTextLine(diagLine1.c_str(), D2D1::RectF(x + 12.0f, y + 10.0f, x + w - 12.0f, y + 32.0f), fmtMono_, PalCyan());
-    DrawTextLine(diagLine2.c_str(), D2D1::RectF(x + 12.0f, y + 36.0f, x + w - 12.0f, y + 58.0f), fmtSmall_, PalMuted());
-    y += 76.0f;
+    DrawTextLine(diagLine2.c_str(), D2D1::RectF(x + 12.0f, y + 34.0f, x + w - 12.0f, y + 56.0f), fmtMono_, (bridgeTxt.find(L"OK") != std::wstring::npos) ? PalCyan() : PalMuted());
+    DrawTextLine(diagLine3.c_str(), D2D1::RectF(x + 12.0f, y + 58.0f, x + w - 12.0f, y + 80.0f), fmtSmall_, PalMuted());
+    y += 98.0f;
 
     D2D1_RECT_F rBench = D2D1::RectF(x, y, x + w, y + 38.0f);
     DrawActionButton(snapshot_.isBenchmarking ? L"Benchmark stoppen & CSV speichern (F9)" : L"Benchmark starten (F9 · CSV-Export)",
@@ -7222,6 +7939,7 @@ namespace {
     constexpr UINT WM_TELEMETRY_READY = WM_APP + 1;
     constexpr UINT WM_TRAYICON = WM_APP + 2;
     constexpr UINT TRAY_ICON_ID = 100;
+    constexpr int IDI_APPICON = 101;
     constexpr UINT IDM_RES_1080 = 1001;
     constexpr UINT IDM_RES_1440 = 1002;
     constexpr UINT IDM_RES_720  = 1003;
@@ -7377,23 +8095,78 @@ namespace {
         return ShellExecuteExW(&sei) == TRUE;
     }
 
-    void SetAutostartRegistry(bool enable) {
-        HKEY hKey = nullptr;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run", 0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS) {
+    void RunHiddenCommand(std::wstring cmdLine) {
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 4000);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+
+    void SetAutostartRegistry(bool enable, bool requireAdmin) {
+        const wchar_t* taskName = L"PCMonitorStudioAutostart";
+        auto removeRunKey = []() {
+            HKEY hKey = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+                RegDeleteValueW(hKey, L"PCMonitorStudio");
+                RegCloseKey(hKey);
+            }
+        };
+        auto removeTask = [&]() {
+            if (IsRunningAsAdmin()) {
+                RunHiddenCommand(std::wstring(L"schtasks.exe /Delete /TN \\"") + taskName + L"\\" /F");
+            }
+        };
+
+        if (!enable) {
+            removeRunKey();
+            removeTask();
             return;
         }
-        if (enable) {
-            wchar_t exePath[MAX_PATH] = {};
-            if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0) {
-                std::wstring quoted = L"\\"" + std::wstring(exePath) + L"\\"";
-                RegSetValueExW(hKey, L"PCMonitorStudio", 0, REG_SZ,
-                    reinterpret_cast<const BYTE*>(quoted.c_str()),
-                    static_cast<DWORD>((quoted.size() + 1) * sizeof(wchar_t)));
-            }
-        } else {
-            RegDeleteValueW(hKey, L"PCMonitorStudio");
+
+        wchar_t exePath[MAX_PATH] = {};
+        if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0) return;
+
+        // Bei Admin-Autostart verhindert die Aufgabenplanung (/RL HIGHEST) sowohl
+        // das Blockieren durch Windows/UAC als auch Doppelstarts nach dem Neustart.
+        if (requireAdmin && IsRunningAsAdmin()) {
+            removeRunKey();
+            std::wstring tr = L"\\\\\\"" + std::wstring(exePath) + L"\\\\\\" --elevated-tried";
+            std::wstring cmd = std::wstring(L"schtasks.exe /Create /TN \\"") + taskName +
+                               L"\\" /TR \\"" + tr + L"\\" /SC ONLOGON /RL HIGHEST /F";
+            RunHiddenCommand(cmd);
+            return;
         }
-        RegCloseKey(hKey);
+
+        removeTask();
+        HKEY hKey = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+            std::wstring quoted = L"\\"" + std::wstring(exePath) + L"\\"";
+            RegSetValueExW(hKey, L"PCMonitorStudio", 0, REG_SZ,
+                reinterpret_cast<const BYTE*>(quoted.c_str()),
+                static_cast<DWORD>((quoted.size() + 1) * sizeof(wchar_t)));
+            RegCloseKey(hKey);
+        }
+    }
+
+    HICON g_trayIcon = nullptr;
+    HICON g_appIconLarge = nullptr;
+    HICON g_appIconSmall = nullptr;
+
+    HICON LoadAppIcon(HINSTANCE hInst, int cx, int cy) {
+        if (hInst) {
+            HANDLE hRes = LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
+            if (hRes) return reinterpret_cast<HICON>(hRes);
+        }
+        std::wstring icoPath = GetExeDir() + L"\\\\assets\\\\app.ico";
+        HANDLE hFile = LoadImageW(nullptr, icoPath.c_str(), IMAGE_ICON, cx, cy, LR_LOADFROMFILE | LR_DEFAULTCOLOR);
+        if (hFile) return reinterpret_cast<HICON>(hFile);
+        return LoadIconW(nullptr, IDI_APPLICATION);
     }
 
     void AddTrayIcon(HWND hwnd) {
@@ -7404,7 +8177,11 @@ namespace {
         g_nid.uID = TRAY_ICON_ID;
         g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         g_nid.uCallbackMessage = WM_TRAYICON;
-        g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        int sm = std::max(16, GetSystemMetrics(SM_CXSMICON));
+        if (!g_trayIcon) {
+            g_trayIcon = LoadAppIcon(GetModuleHandleW(nullptr), sm, sm);
+        }
+        g_nid.hIcon = g_trayIcon ? g_trayIcon : LoadIconW(nullptr, IDI_APPLICATION);
         wcscpy_s(g_nid.szTip, L"PC Monitor Studio");
         if (Shell_NotifyIconW(NIM_ADD, &g_nid)) {
             g_trayAdded = true;
@@ -7612,21 +8389,33 @@ namespace {
 
     void ApplyWindowLayeredState(HWND hwnd) {
         if (!hwnd) return;
-        int op = std::clamp(g_cfg.windowOpacity, 35, 100);
+        int op = std::clamp(g_cfg.windowOpacity, 20, 100);
         bool needLayered = (op < 100) || g_cfg.clickThrough;
+        bool hideTb = g_cfg.hideFromTaskbar && g_cfg.enableTrayIcon;
         LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         LONG_PTR nextEx = ex;
         if (needLayered) nextEx |= WS_EX_LAYERED;
         else nextEx &= ~WS_EX_LAYERED;
         if (g_cfg.clickThrough) nextEx |= WS_EX_TRANSPARENT;
         else nextEx &= ~WS_EX_TRANSPARENT;
+        if (hideTb) {
+            nextEx |= WS_EX_TOOLWINDOW;
+            nextEx &= ~WS_EX_APPWINDOW;
+        } else {
+            nextEx &= ~WS_EX_TOOLWINDOW;
+            nextEx |= WS_EX_APPWINDOW;
+        }
+        bool tbChanged = ((ex & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW)) != (nextEx & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW)));
         if (nextEx != ex) {
+            bool wasVisible = IsWindowVisible(hwnd) == TRUE;
+            if (tbChanged && wasVisible) ShowWindow(hwnd, SW_HIDE);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, nextEx);
             SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            if (tbChanged && wasVisible) ShowWindow(hwnd, SW_SHOWNA);
         }
         if (needLayered) {
-            BYTE alpha = static_cast<BYTE>(std::clamp((op * 255 + 50) / 100, 89, 255));
+            BYTE alpha = static_cast<BYTE>(std::clamp((op * 255 + 50) / 100, 51, 255));
             SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
         }
     }
@@ -7670,7 +8459,7 @@ namespace {
                   snap.fps, snap.fpsLow1, snap.fpsLow01, snap.frametimeMs,
                   snap.cpuLoad, snap.cpuTempC, snap.cpuPowerW,
                   snap.gpuLoad, snap.gpuTempC, snap.gpuHotspotC, snap.gpuPowerW,
-                  snap.vramUsedMb, snap.ramPct);
+                  snap.gpuVramUsedMb, snap.ramLoad);
         g_benchFile << line;
         g_benchRows++;
         if (snap.fps > 0.5f) {
@@ -7760,7 +8549,7 @@ namespace {
                 std::lock_guard<std::mutex> lk(g_cfgMutex);
                 g_cfg = newCfg;
             }
-            SetAutostartRegistry(g_cfg.autostart);
+            SetAutostartRegistry(g_cfg.autostart, g_cfg.requireAdmin);
             SaveConfigIni(g_iniPath, g_cfg);
             g_workerCv.notify_all();
 
@@ -7840,7 +8629,7 @@ namespace {
             g_cfg.showClockCard = false; g_cfg.showFpsCard = true; g_cfg.showCpuCard = true; g_cfg.showGpuCard = true;
             g_cfg.showRamCard = true; g_cfg.showNetworkCard = false; g_cfg.showStorageCard = false;
             g_cfg.showFpsGraph = true; g_cfg.showVramBar = true; g_cfg.showPeakValues = true;
-            g_cfg.showMemClock = true; g_cfg.showVoltages = true; g_cfg.showTempSparkline = true;
+            g_cfg.showMemClock = true; g_cfg.showVoltages = false; g_cfg.showTempSparkline = true;
             g_cfg.tempAlertsEnabled = true; g_cfg.tempAlertHighlight = true; g_cfg.tempAlertToast = true;
         } else if (s == "idle") {
             g_cfg.designStyle = "minimal";
@@ -7865,7 +8654,7 @@ namespace {
             g_cfg.showClockCard = true; g_cfg.showFpsCard = true; g_cfg.showCpuCard = true; g_cfg.showGpuCard = true;
             g_cfg.showRamCard = true; g_cfg.showNetworkCard = true; g_cfg.showStorageCard = true;
             g_cfg.showFpsGraph = true; g_cfg.showVramBar = true; g_cfg.showPeakValues = true;
-            g_cfg.showMemClock = true; g_cfg.showVoltages = true; g_cfg.showTempSparkline = true;
+            g_cfg.showMemClock = true; g_cfg.showVoltages = false; g_cfg.showTempSparkline = true;
             g_cfg.tempAlertsEnabled = true; g_cfg.tempAlertHighlight = true; g_cfg.tempAlertToast = true;
         }
         SaveConfigIni(g_iniPath, g_cfg);
@@ -8267,7 +9056,7 @@ namespace {
                         break;
                     case IDM_AUTOSTART:
                         g_cfg.autostart = !g_cfg.autostart;
-                        SetAutostartRegistry(g_cfg.autostart);
+                        SetAutostartRegistry(g_cfg.autostart, g_cfg.requireAdmin);
                         SaveConfigIni(g_iniPath, g_cfg);
                         break;
                     case IDM_ADMIN:
@@ -8368,8 +9157,23 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     std::wstring cmd(lpCmdLine ? lpCmdLine : L"");
     if (g_cfg.requireAdmin && !IsRunningAsAdmin() && cmd.find(L"--elevated-tried") == std::wstring::npos) {
         if (RelaunchAsAdmin(nullptr)) {
+            if (SUCCEEDED(hrComUi)) CoUninitialize();
             return 0;
         }
+    }
+
+    // Doppelstart-Schutz (verhindert zwei Instanzen nach PC-Neustart / Autostart)
+    HANDLE hSingleMutex = CreateMutexW(nullptr, TRUE, L"Local\\\\PCMonitorStudio_SingleInstance_Mutex");
+    if (hSingleMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND existing = FindWindowW(L"PCMonitorStudioWindow", nullptr);
+        if (existing) {
+            ShowWindow(existing, SW_RESTORE);
+            ShowWindow(existing, SW_SHOW);
+            SetForegroundWindow(existing);
+        }
+        CloseHandle(hSingleMutex);
+        if (SUCCEEDED(hrComUi)) CoUninitialize();
+        return 0;
     }
 
     WNDCLASSEXW wc{};
@@ -8377,11 +9181,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInstance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    g_appIconLarge = LoadAppIcon(hInstance, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+    g_appIconSmall = LoadAppIcon(hInstance, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+    wc.hIcon = g_appIconLarge;
+    wc.hIconSm = g_appIconSmall;
     wc.lpszClassName = L"PCMonitorStudioWindow";
     RegisterClassExW(&wc);
 
     DWORD style = g_cfg.borderless ? ComputeBorderlessStyle(false) : WS_OVERLAPPEDWINDOW;
-    DWORD exStyle = g_cfg.alwaysOnTop ? WS_EX_TOPMOST : 0;
+    bool hideTb = g_cfg.hideFromTaskbar && g_cfg.enableTrayIcon;
+    DWORD exStyle = (g_cfg.alwaysOnTop ? WS_EX_TOPMOST : 0) | (hideTb ? WS_EX_TOOLWINDOW : WS_EX_APPWINDOW);
 
     int startX = CW_USEDEFAULT, startY = CW_USEDEFAULT;
     if (g_cfg.rememberPosition && g_cfg.windowX != -1 && g_cfg.windowY != -1 &&
@@ -8413,6 +9222,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (hSingleMutex) CloseHandle(hSingleMutex);
     if (SUCCEEDED(hrComUi)) CoUninitialize();
     return 0;
 }
@@ -8458,7 +9268,9 @@ Ein schnelles, natives **C++17 Hardware-Monitoring-Panel** mit **Direct2D & Dire
 
 ## FPS ohne RivaTuner (RTSS) messen (nativ per Windows ETW)
 Die C++-App nutzt direkt **Windows ETW** (\`Microsoft-Windows-DXGI\` + \`Microsoft-Windows-D3D9\`), um echte **FPS, 1% Low, 0,1% Low & Frametime** für DX9, DX10, DX11, DX12, Vulkan und OpenGL **komplett ohne RivaTuner Statistics Server (RTSS)** auszulesen – ohne DLL-Injection und Anti-Cheat-sicher (gleiches Verfahren wie PresentMon / Xbox Game Bar).
-- **Wichtig:** Für ETW einmalig **„Als Admin neu starten“** (Einstellungen / Rechtsklick-Menü) oder **„Admin beim Start“** aktivieren. Danach erscheint unter \`FPS\` automatisch **\`ETW\`**.
+- **Wichtig:** Für ETW einmalig **„Als Admin neu starten“** (Einstellungen / Rechtsklick-Menü) oder **„Admin beim Start“** aktivieren. Danach erscheint unter \`FPS\` automatisch **\`ETW\`** (im Desktop/Browser ohne aktives Spiel **\`ETW · SPIEL\`** bei \`0 FPS\`).
+- **Nur in Spielen (\`fps_games_only=1\`):** Standardmäßig werden Browser (**Chrome, Edge, Firefox, Brave, Opera, Vivaldi**), Chat-/Desktop-Apps (**Discord, Spotify, Explorer, Steam UI, OBS, VLC, VS Code** usw.) und der Windows-Desktop (DWM-Fallback) komplett herausgefiltert, damit FPS **nur bei laufenden Spielen** angezeigt werden. Eigene Ausnahmen lassen sich kommagetrennt in \`config.ini\` unter \`fps_ignore_apps=\` ergänzen.
+- **Autostart nach PC-Neustart ohne Doppelstart:** Bei aktivem **Admin beim Start** richtet die App automatisch eine stille Windows-Aufgabe (\`PCMonitorStudioAutostart\`, ohne UAC-Abfrage) ein und entfernt den alten Registry-Eintrag; ein Single-Instance-Mutex verhindert zusätzlich doppelte Fenster.
 - Falls RTSS oder LibreHardwareMonitor zusätzlich laufen, dienen sie als automatischer Fallback.
 
 ## Exakte Ryzen / Radeon Temperaturen, VRAM & Lüfter-RPM
@@ -8551,6 +9363,21 @@ Klicke einfach oben rechts auf das **Zahnrad** (oder öffne **\`config.ini\`** n
       language: 'cpp',
       description: 'Win32-Fenster, Vollbild (F11), Always-On-Top (F12) & Rechtsklick-Menü',
       content: mainCpp,
+    },
+    {
+      path: 'src/app.rc',
+      name: 'src/app.rc',
+      language: 'rc',
+      description: 'Windows-Ressource zum Einbetten des App-Icons in die EXE',
+      content: `// PC Monitor Studio Windows Resource\n101 ICON "../assets/app.ico"\n`,
+    },
+    {
+      path: 'assets/app.ico',
+      name: 'assets/app.ico',
+      language: 'ico',
+      description: 'App-Icon (16, 32, 48 & 64 px) für EXE, Taskleiste & System-Tray',
+      content: '',
+      binaryData: generateAppIconIco(),
     },
     {
       path: 'README_DE.md',

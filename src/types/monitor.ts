@@ -43,6 +43,7 @@ export interface MonitorConfig {
   layoutMode: LayoutMode;
   designStyle?: DesignStyle;
   refreshMs: number;
+  pingIntervalSec?: number;
   alwaysOnTop: boolean;
   borderless: boolean;
   fullscreenOnStart: boolean;
@@ -146,6 +147,7 @@ export interface MonitorConfig {
   activeQuickProfile?: QuickProfileId;
 
   // Appearance (opacity & custom background)
+  bgOpacity?: number;
   windowOpacity?: number;
   bgImagePath?: string;
   bgImageDataUrl?: string;
@@ -157,12 +159,14 @@ export interface MonitorConfig {
   monitorIndex?: number;
   enableTrayIcon: boolean;
   closeToTray: boolean;
+  hideFromTaskbar?: boolean;
   autostartWindows: boolean;
   startMiniOverlay: boolean;
   requireAdmin: boolean;
   clickThrough?: boolean;
   autoGameProfile?: boolean;
   autoGameThresholdPct?: number;
+  fpsGamesOnly?: boolean;
 
   theme: ColorTheme;
 }
@@ -171,6 +175,15 @@ export interface TopProcessEntry {
   name: string;
   cpuPct: number;
   ramMb: number;
+}
+
+export interface TempHistorySample {
+  ts: number;
+  cpuTempC: number;
+  gpuTempC: number;
+  gpuHotspotC: number;
+  cpuLoad: number;
+  gpuLoad: number;
 }
 
 export interface TelemetryData {
@@ -215,6 +228,10 @@ export interface TelemetryData {
   netDownKbs: number;
   netUpKbs: number;
   netPingMs: number;
+  netPingLocalMs?: number;
+  netPingCfMs?: number;
+  netPingGoogleMs?: number;
+  publicIp?: string;
   netHistoryDown: number[];
   netHistoryUp: number[];
 
@@ -234,9 +251,10 @@ export interface SavedProfile {
 export interface GeneratedFile {
   path: string;
   name: string;
-  language: 'cpp' | 'cmake' | 'ini' | 'bat' | 'md';
+  language: 'cpp' | 'cmake' | 'ini' | 'bat' | 'md' | 'rc' | 'ico';
   description: string;
   content: string;
+  binaryData?: Uint8Array;
 }
 
 export interface ResolutionPreset {
