@@ -136,6 +136,25 @@ function buildSmoothPath(points: { x: number; y: number }[]): string {
   return d;
 }
 
+function smoothSeries(values: number[], smoothingPct: number): number[] {
+  const pct = Math.max(0, Math.min(100, smoothingPct));
+  if (pct <= 0 || values.length < 2) return values;
+  const alpha = 1 - (pct / 100) * 0.88;
+  const out: number[] = [values[0]];
+  let prev = values[0];
+  for (let i = 1; i < values.length; i++) {
+    const v = values[i];
+    if (v <= 0 && prev <= 0) {
+      out.push(0);
+      prev = 0;
+    } else {
+      prev = alpha * v + (1 - alpha) * prev;
+      out.push(prev);
+    }
+  }
+  return out;
+}
+
 function CircularGauge({
   percent,
   powerW,
@@ -525,6 +544,9 @@ function MetricBar({
 function FpsGraph({
   history,
   maxValue,
+  smoothing = 0,
+  targetValue,
+  showTargetLine = false,
   accentColor,
   mutedColor,
   cardBorder,
@@ -532,6 +554,9 @@ function FpsGraph({
 }: {
   history: number[];
   maxValue: number;
+  smoothing?: number;
+  targetValue?: number;
+  showTargetLine?: boolean;
   accentColor: string;
   mutedColor: string;
   cardBorder: string;
@@ -548,6 +573,8 @@ function FpsGraph({
     const safeMax = Math.max(100, Math.ceil(Math.max(maxValue, high * 1.1) / 10) * 10);
     return { high, avg, safeMax };
   }, [history, maxValue]);
+
+  const displayHistory = useMemo(() => smoothSeries(history, smoothing), [history, smoothing]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -622,8 +649,8 @@ function FpsGraph({
         {
           type: 'areaspline',
           name: 'FPS',
-          data: history.map((v, idx) =>
-            idx === history.length - 1
+          data: displayHistory.map((v, idx) =>
+            idx === displayHistory.length - 1
               ? {
                   y: Math.round(v),
                   marker: { enabled: true, radius: 4.5, fillColor: '#ffffff', lineWidth: 2, lineColor: accentColor },
@@ -690,14 +717,31 @@ function FpsGraph({
           },
         });
       }
+      if (showTargetLine && targetValue && targetValue > 0) {
+        plotLines.push({
+          id: 'fps-target',
+          value: targetValue,
+          color: hexToRgba(accentColor, 0.72),
+          dashStyle: 'LongDash',
+          width: 1.2,
+          zIndex: 4,
+          label: {
+            text: `ZIEL ${Math.round(targetValue)}`,
+            align: 'left',
+            x: 6,
+            y: -4,
+            style: { color: accentColor, fontSize: '10px', fontWeight: '600' },
+          },
+        });
+      }
       yAxis.update({ min: 0, max: stats.safeMax, plotLines }, false);
     }
 
     const series = chart.series[0];
     if (series) {
       series.setData(
-        history.map((v, idx) =>
-          idx === history.length - 1
+        displayHistory.map((v, idx) =>
+          idx === displayHistory.length - 1
             ? {
                 y: Math.round(v),
                 marker: { enabled: true, radius: 4.5, fillColor: '#ffffff', lineWidth: 2, lineColor: accentColor },
@@ -709,7 +753,7 @@ function FpsGraph({
         false
       );
     }
-  }, [history, stats.safeMax, stats.high, stats.avg, accentColor, mutedColor]);
+  }, [displayHistory, stats.safeMax, stats.high, stats.avg, accentColor, mutedColor, showTargetLine, targetValue]);
 
   return (
     <div
@@ -817,6 +861,9 @@ function TempSparkline({ history, color }: { history: number[]; color: string })
 function FrametimeSparkline({
   history,
   currentMs,
+  warnMs = 16.7,
+  critMs = 33.3,
+  smoothing = 0,
   accentColor,
   warnColor,
   critColor,
@@ -824,25 +871,30 @@ function FrametimeSparkline({
 }: {
   history: number[];
   currentMs: number;
+  warnMs?: number;
+  critMs?: number;
+  smoothing?: number;
   accentColor: string;
   warnColor: string;
   critColor: string;
   mutedColor: string;
 }) {
   const uid = useId().replace(/:/g, '');
-  const vals = history && history.length >= 2 ? history : [0, 0];
+  const rawVals = history && history.length >= 2 ? history : [0, 0];
+  const vals = smoothSeries(rawVals, smoothing);
   const width = 260;
   const height = 28;
-  const peak = Math.max(16.7, ...vals);
-  const maxY = Math.max(25, peak * 1.18);
-  const lineColor = currentMs > 33 ? critColor : currentMs > 16.7 ? warnColor : accentColor;
+  const peak = Math.max(warnMs, ...rawVals);
+  const maxY = Math.max(warnMs * 1.25, peak * 1.18);
+  const lineColor = currentMs >= critMs ? critColor : currentMs >= warnMs ? warnColor : accentColor;
   const coords = vals.map((v, i) => ({
     x: (i / Math.max(1, vals.length - 1)) * width,
     y: height - Math.min(1, Math.max(0, v) / maxY) * (height - 4) - 2,
   }));
   const line = buildSmoothPath(coords);
   const area = `${line} L ${width} ${height} L 0 ${height} Z`;
-  const ref16 = height - Math.min(1, 16.67 / maxY) * (height - 4) - 2;
+  const refWarn = height - Math.min(1, warnMs / maxY) * (height - 4) - 2;
+  const refCrit = critMs <= maxY ? height - Math.min(1, critMs / maxY) * (height - 4) - 2 : null;
 
   return (
     <div className="flex items-center gap-2.5 h-[32px] px-2.5 rounded-lg" style={{ backgroundColor: 'rgba(255,255,255,0.03)' }}>
@@ -856,13 +908,155 @@ function FrametimeSparkline({
             <stop offset="100%" stopColor={lineColor} stopOpacity="0" />
           </linearGradient>
         </defs>
-        <line x1="0" y1={ref16} x2={width} y2={ref16} stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" />
+        <line x1="0" y1={refWarn} x2={width} y2={refWarn} stroke={hexToRgba(warnColor, 0.35)} strokeDasharray="3 3" />
+        {refCrit !== null && (
+          <line x1="0" y1={refCrit} x2={width} y2={refCrit} stroke={hexToRgba(critColor, 0.38)} strokeDasharray="2 3" />
+        )}
         <path d={area} fill={`url(#ft-${uid})`} />
         <path d={line} fill="none" stroke={lineColor} strokeWidth="1.9" strokeLinecap="round" />
       </svg>
       <span className="font-mono tabular-nums text-[13px] font-semibold whitespace-nowrap shrink-0" style={{ color: currentMs > 0 ? lineColor : mutedColor }}>
         {currentMs > 0 ? `${currentMs.toFixed(1)} ms` : '0.0 ms'}
       </span>
+    </div>
+  );
+}
+
+function VramUsageChart({
+  history,
+  usedMb,
+  totalMb,
+  accentColor,
+  warnColor,
+  critColor,
+  textColor,
+  mutedColor,
+  barStyle,
+  designStyle,
+  showPeak,
+  fontScale,
+}: {
+  history: number[];
+  usedMb: number;
+  totalMb: number;
+  accentColor: string;
+  warnColor: string;
+  critColor: string;
+  textColor: string;
+  mutedColor: string;
+  barStyle: MonitorConfig['barStyle'];
+  designStyle: DesignStyle;
+  showPeak: boolean;
+  fontScale: number;
+}) {
+  const uid = useId().replace(/:/g, '');
+  const safeTotal = Math.max(256, totalMb);
+  const series = history && history.length >= 2 ? history : [usedMb, usedMb];
+  const pctSeries = series.map((mb) => Math.max(0, Math.min(100, (mb / safeTotal) * 100)));
+  const currentPct = Math.max(0, Math.min(100, (usedMb / safeTotal) * 100));
+  const peakMb = Math.max(usedMb, ...series);
+  const lineColor = currentPct >= 92 ? critColor : currentPct >= 80 ? warnColor : accentColor;
+
+  const width = 460;
+  const height = 52;
+  const padY = 5;
+  const coords = pctSeries.map((pct, i) => ({
+    x: (i / Math.max(1, pctSeries.length - 1)) * width,
+    y: height - (pct / 100) * (height - padY * 2) - padY,
+  }));
+  const line = buildSmoothPath(coords);
+  const area = `${line} L ${width} ${height} L 0 ${height} Z`;
+  const last = coords[coords.length - 1];
+  const y50 = height - 0.5 * (height - padY * 2) - padY;
+  const y85 = height - 0.85 * (height - padY * 2) - padY;
+
+  return (
+    <div className="pt-2.5 border-t space-y-1.5" style={{ borderColor: hexToRgba(textColor, 0.08) }}>
+      <div className="flex items-baseline justify-between gap-4">
+        <div className="flex items-baseline gap-2.5 min-w-0">
+          <span
+            className="whitespace-nowrap font-mono uppercase tracking-wider"
+            style={{ color: mutedColor, fontSize: `${Math.round(15 * fontScale)}px` }}
+          >
+            VRAM-Auslastung
+          </span>
+          <span
+            className="font-mono font-semibold tabular-nums whitespace-nowrap"
+            style={{ color: lineColor, fontSize: `${Math.round(18 * fontScale)}px` }}
+          >
+            {currentPct.toFixed(1)}%
+          </span>
+        </div>
+        <div className="flex items-baseline gap-3 shrink-0 font-mono tabular-nums">
+          {showPeak && (
+            <span style={{ color: mutedColor, fontSize: `${Math.round(14 * fontScale)}px` }}>
+              Peak {(peakMb / 1024).toFixed(1)} GB
+            </span>
+          )}
+          <span style={{ color: textColor, fontSize: `${Math.round(17 * fontScale)}px` }}>
+            {(usedMb / 1024).toFixed(1)} / {(safeTotal / 1024).toFixed(0)} GB
+          </span>
+        </div>
+      </div>
+
+      <div
+        className="relative rounded-lg overflow-hidden border"
+        style={{
+          height: `${height}px`,
+          backgroundColor: 'rgba(255,255,255,0.025)',
+          borderColor: hexToRgba(textColor, 0.07),
+        }}
+      >
+        <svg
+          width="100%"
+          height={height}
+          viewBox={`0 0 ${width} ${height}`}
+          preserveAspectRatio="none"
+          className="block w-full h-full"
+        >
+          <defs>
+            <linearGradient id={`vram-${uid}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={lineColor} stopOpacity="0.34" />
+              <stop offset="100%" stopColor={lineColor} stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+          <line x1="0" y1={y85} x2={width} y2={y85} stroke={hexToRgba(warnColor, 0.28)} strokeWidth="1" strokeDasharray="4 4" />
+          <line x1="0" y1={y50} x2={width} y2={y50} stroke={hexToRgba(textColor, 0.09)} strokeWidth="1" strokeDasharray="3 4" />
+          <path d={area} fill={`url(#vram-${uid})`} />
+          <path d={line} fill="none" stroke={lineColor} strokeWidth="2.1" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+          {last && (
+            <circle
+              cx={last.x}
+              cy={last.y}
+              r="3"
+              fill="#ffffff"
+              stroke={lineColor}
+              strokeWidth="1.6"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+        </svg>
+        <span
+          className="pointer-events-none absolute right-2 top-0.5 font-mono text-[10px] leading-none"
+          style={{ color: hexToRgba(warnColor, 0.65) }}
+        >
+          85%
+        </span>
+        <span
+          className="pointer-events-none absolute right-2 bottom-1 font-mono text-[10px] leading-none"
+          style={{ color: hexToRgba(mutedColor, 0.55) }}
+        >
+          0%
+        </span>
+      </div>
+
+      <MetricBar
+        percent={currentPct}
+        color={lineColor}
+        styleType={barStyle}
+        height={6}
+        designStyle={designStyle}
+      />
     </div>
   );
 }
@@ -912,6 +1106,11 @@ export function SensorPanel({
     obs.observe(el);
     return () => obs.disconnect();
   }, []);
+
+  const fpsBelowSinceRef = useRef<number | null>(null);
+  const lastFpsAlertLevelRef = useRef<'none' | 'warn' | 'crit'>('none');
+  const lastFpsBeepMsRef = useRef<number>(0);
+  const [fpsAlertTriggered, setFpsAlertTriggered] = useState(false);
 
   const baseW = 1920;
   const baseH = 1080;
@@ -1019,6 +1218,81 @@ export function SensorPanel({
     : telemetry.gpuTempC >= config.tempWarnC || telemetry.gpuHotspotC >= config.tempWarnC + 10
     ? 'warn'
     : 'none';
+
+  const effectiveFpsTarget = config.fpsTarget && config.fpsTarget > 0 ? config.fpsTarget : config.monitorRefreshHz;
+  const fpsBelowTargetAlertEnabled = Boolean(config.fpsBelowTargetAlert);
+  const fpsAlertDelayMs = Math.max(0, Math.min(10, config.fpsAlertDelaySec ?? 2)) * 1000;
+  const rawFpsBelow =
+    fpsBelowTargetAlertEnabled && telemetry.fps > 0 && effectiveFpsTarget > 0 && telemetry.fps < effectiveFpsTarget;
+
+  useEffect(() => {
+    if (!rawFpsBelow) {
+      fpsBelowSinceRef.current = null;
+      setFpsAlertTriggered(false);
+      return;
+    }
+    if (fpsBelowSinceRef.current === null) {
+      fpsBelowSinceRef.current = Date.now();
+    }
+    const elapsed = Date.now() - fpsBelowSinceRef.current;
+    if (fpsAlertDelayMs <= 0 || elapsed >= fpsAlertDelayMs) {
+      setFpsAlertTriggered(true);
+      return;
+    }
+    const remain = Math.max(50, fpsAlertDelayMs - elapsed);
+    const tid = window.setTimeout(() => setFpsAlertTriggered(true), remain);
+    return () => window.clearTimeout(tid);
+  }, [rawFpsBelow, fpsAlertDelayMs, telemetry.fps]);
+
+  const fpsTargetAlert: 'none' | 'warn' | 'crit' =
+    !rawFpsBelow || (!fpsAlertTriggered && fpsAlertDelayMs > 0)
+      ? 'none'
+      : telemetry.fps / effectiveFpsTarget < 0.75
+      ? 'crit'
+      : 'warn';
+
+  useEffect(() => {
+    const prev = lastFpsAlertLevelRef.current;
+    lastFpsAlertLevelRef.current = fpsTargetAlert;
+    if (config.fpsAlertSound && prev === 'none' && fpsTargetAlert !== 'none') {
+      const nowMs = Date.now();
+      if (nowMs - lastFpsBeepMsRef.current >= 15000) {
+        lastFpsBeepMsRef.current = nowMs;
+        try {
+          const AudioCtx =
+            window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (AudioCtx) {
+            const ctx = new AudioCtx();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = fpsTargetAlert === 'crit' ? 520 : 660;
+            gain.gain.setValueAtTime(0.06, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.19);
+            window.setTimeout(() => {
+              ctx.close().catch(() => {});
+            }, 300);
+          }
+        } catch {
+          // Ignore autoplay restriction errors
+        }
+      }
+    }
+  }, [fpsTargetAlert, config.fpsAlertSound]);
+
+  const fpsDisplayColor =
+    fpsTargetAlert === 'crit' ? theme.barCrit : fpsTargetAlert === 'warn' ? theme.barWarn : theme.fpsColor;
+  const fpsCardAlertStyle: React.CSSProperties =
+    fpsTargetAlert !== 'none'
+      ? {
+          borderColor: hexToRgba(fpsDisplayColor, 0.8),
+          boxShadow: `0 0 0 1px ${hexToRgba(fpsDisplayColor, 0.35)}, inset 0 0 28px ${hexToRgba(fpsDisplayColor, 0.08)}`,
+        }
+      : {};
 
   const getAlertStyle = (level: 'none' | 'warn' | 'crit'): React.CSSProperties => {
     if (!alertHighlight || level === 'none') return {};
@@ -1428,8 +1702,10 @@ export function SensorPanel({
               {config.showFpsCard && (
                 <div
                   {...dndProps('fps')}
+                  className={config.fpsAlertPulse && fpsTargetAlert !== 'none' ? 'animate-pulse' : undefined}
                   style={{
                     ...cardStyle,
+                    ...fpsCardAlertStyle,
                     ...dndStyle('fps'),
                     order: config.swapTopRow ? 1 : 2,
                     padding: '18px 28px 18px 36px',
@@ -1444,13 +1720,13 @@ export function SensorPanel({
                       <span
                         className="font-bold tabular-nums leading-none"
                         style={{
-                          color: theme.fpsColor,
+                          color: fpsDisplayColor,
                           fontFamily: displayFont,
                           fontSize: `${Math.round(86 * fScale)}px`,
                           letterSpacing: '-0.04em',
                           textShadow:
-                            isApex || isGlass
-                              ? `0 0 28px ${hexToRgba(theme.fpsColor, 0.35)}`
+                            isApex || isGlass || fpsTargetAlert !== 'none'
+                              ? `0 0 28px ${hexToRgba(fpsDisplayColor, fpsTargetAlert !== 'none' ? 0.42 : 0.35)}`
                               : undefined,
                         }}
                       >
@@ -1465,6 +1741,19 @@ export function SensorPanel({
                       >
                         FPS
                       </span>
+                      {fpsTargetAlert !== 'none' && (
+                        <span
+                          className="self-center px-2 py-0.5 rounded font-mono text-[12px] font-bold tracking-wide whitespace-nowrap tabular-nums"
+                          title={`Unter FPS-Ziel (${effectiveFpsTarget} FPS)`}
+                          style={{
+                            backgroundColor: hexToRgba(fpsDisplayColor, 0.18),
+                            border: `1px solid ${hexToRgba(fpsDisplayColor, 0.65)}`,
+                            color: fpsDisplayColor,
+                          }}
+                        >
+                          −{Math.max(1, Math.round(effectiveFpsTarget - telemetry.fps))}
+                        </span>
+                      )}
                       {isBenchmarking && (
                         <span
                           className="self-center px-2 py-0.5 rounded font-mono text-[13px] font-bold tracking-wider"
@@ -1554,8 +1843,11 @@ export function SensorPanel({
                         <div className="flex-1 min-h-0">
                           <FpsGraph
                             history={telemetry.fpsHistory}
-                            maxValue={config.monitorRefreshHz >= 144 ? config.monitorRefreshHz : 100}
-                            accentColor={theme.fpsColor}
+                            maxValue={Math.max(60, effectiveFpsTarget)}
+                            smoothing={config.graphSmoothing ?? 0}
+                            targetValue={effectiveFpsTarget}
+                            showTargetLine={fpsBelowTargetAlertEnabled}
+                            accentColor={fpsDisplayColor}
                             mutedColor={theme.textMuted}
                             cardBorder={theme.cardBorder}
                             designStyle={designStyle}
@@ -1566,6 +1858,9 @@ export function SensorPanel({
                         <FrametimeSparkline
                           history={telemetry.frametimeHistory ?? []}
                           currentMs={telemetry.frametimeMs ?? (telemetry.fps > 0 ? 1000 / telemetry.fps : 0)}
+                          warnMs={config.frametimeWarnMs ?? 16.7}
+                          critMs={config.frametimeCritMs ?? 33.3}
+                          smoothing={config.graphSmoothing ?? 0}
                           accentColor={theme.gaugeAccent}
                           warnColor={theme.barWarn}
                           critColor={theme.barCrit}
@@ -1782,7 +2077,7 @@ export function SensorPanel({
                     ...getAlertStyle(gpuAlert),
                     ...dndStyle('gpu'),
                     order: config.swapMidRow ? 1 : 2,
-                    padding: '30px 40px',
+                    padding: isEnhanced && config.showVramBar ? '22px 40px' : '30px 40px',
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
@@ -1831,7 +2126,7 @@ export function SensorPanel({
                     )}
                   </div>
 
-                  <div className={`flex items-center ${gpuHasRightBars ? 'justify-between' : 'justify-center'} gap-10 flex-1 my-2`}>
+                  <div className={`flex items-center ${gpuHasRightBars ? 'justify-between' : 'justify-center'} gap-10 flex-1 my-1`}>
                     <CircularGauge
                       percent={telemetry.gpuLoad}
                       powerW={telemetry.gpuPowerW}
@@ -1844,13 +2139,13 @@ export function SensorPanel({
                       textColor={theme.textPrimary}
                       mutedColor={theme.textMuted}
                       designStyle={designStyle}
-                      size={350}
+                      size={isEnhanced && config.showVramBar ? 284 : 350}
                       fontScale={fScale}
                       label="GPU LOAD"
                     />
 
                     {gpuHasRightBars && (
-                      <div className="flex-1 flex flex-col justify-center gap-7 min-w-0">
+                      <div className={`flex-1 flex flex-col justify-center ${isEnhanced && config.showVramBar ? 'gap-5' : 'gap-7'} min-w-0`}>
                         {config.showGpuTemp && (
                           <div>
                             <div className="flex items-center justify-between gap-3 mb-2.5">
@@ -1952,29 +2247,20 @@ export function SensorPanel({
                   </div>
 
                   {isEnhanced && config.showVramBar && (
-                    <div className="flex items-center gap-5 pt-3 border-t" style={{ borderColor: hexToRgba(theme.textPrimary, 0.08) }}>
-                      <span
-                        className="whitespace-nowrap font-mono tracking-wide"
-                        style={{ color: theme.textMuted, fontSize: `${Math.round(18 * fScale)}px` }}
-                      >
-                        VRAM
-                      </span>
-                      <div className="flex-1">
-                        <MetricBar
-                          percent={vramPct}
-                          color={theme.gaugeAccent}
-                          styleType={config.barStyle}
-                          height={10}
-                          designStyle={designStyle}
-                        />
-                      </div>
-                      <span
-                        className="whitespace-nowrap font-mono tabular-nums"
-                        style={{ color: theme.textPrimary, fontSize: `${Math.round(19 * fScale)}px` }}
-                      >
-                        {(telemetry.gpuVramUsedMb / 1024).toFixed(1)} / {(config.gpuVramTotalMb / 1024).toFixed(0)} GB
-                      </span>
-                    </div>
+                    <VramUsageChart
+                      history={telemetry.gpuVramHistory ?? []}
+                      usedMb={telemetry.gpuVramUsedMb}
+                      totalMb={config.gpuVramTotalMb}
+                      accentColor={theme.gaugeAccent}
+                      warnColor={theme.barWarn}
+                      critColor={theme.barCrit}
+                      textColor={theme.textPrimary}
+                      mutedColor={theme.textMuted}
+                      barStyle={config.barStyle}
+                      designStyle={designStyle}
+                      showPeak={config.showPeakValues}
+                      fontScale={fScale}
+                    />
                   )}
                 </div>
               )}

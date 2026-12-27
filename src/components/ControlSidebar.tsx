@@ -1,13 +1,16 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
   ArrowUp,
   ArrowDown,
+  Check,
+  ChevronDown,
   Cpu,
   Download,
   Gauge,
+  Minus,
   Monitor,
   Palette,
   Plus,
@@ -54,6 +57,7 @@ interface ControlSidebarProps {
   onTabChange?: (tab: SidebarTabId) => void;
   telemetry?: TelemetryData;
   onTestAlarmSound?: () => void;
+  onOpenLhmSensors?: () => void;
 }
 
 export function ControlSidebar({
@@ -66,13 +70,46 @@ export function ControlSidebar({
   onTabChange,
   telemetry,
   onTestAlarmSound,
+  onOpenLhmSensors,
 }: ControlSidebarProps) {
   const [internalTab, setInternalTab] = useState<SidebarTabId>('design');
   const [profiles, setProfiles] = useState<SavedProfile[]>(() => loadSavedProfiles());
   const [profileName, setProfileName] = useState('');
   const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [fpsProfileOpen, setFpsProfileOpen] = useState(false);
+  const [fpsToast, setFpsToast] = useState<{ label: string; detail: string } | null>(null);
+  const [limitsFilter, setLimitsFilter] = useState<'all' | 'temp' | 'fps' | 'alarms'>('all');
+  const [limitsOpen, setLimitsOpen] = useState({
+    temp: true,
+    load: false,
+    fps: true,
+    alarms: true,
+    sync: false,
+  });
+  const toggleLimitSection = (k: keyof typeof limitsOpen) =>
+    setLimitsOpen((prev) => ({ ...prev, [k]: !prev[k] }));
+  const fpsToastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bgFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (fpsToastTimerRef.current !== null) {
+        window.clearTimeout(fpsToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showFpsProfileToast = (label: string, detail: string) => {
+    if (fpsToastTimerRef.current !== null) {
+      window.clearTimeout(fpsToastTimerRef.current);
+    }
+    setFpsToast({ label, detail });
+    fpsToastTimerRef.current = window.setTimeout(() => {
+      setFpsToast(null);
+      fpsToastTimerRef.current = null;
+    }, 2600);
+  };
   const activeTab = controlledTab ?? internalTab;
   const setActiveTab = (t: SidebarTabId) => {
     setInternalTab(t);
@@ -338,7 +375,7 @@ export function ControlSidebar({
   ];
 
   return (
-    <aside className="flex flex-col bg-[#080b12] border-l border-slate-800/80 h-full overflow-hidden">
+    <aside className="relative flex flex-col bg-[#080b12] border-l border-slate-800/80 h-full overflow-hidden">
       {/* Simulation profile strip */}
       <div className="px-4 py-3 border-b border-slate-800/80">
         <div className="flex items-center justify-between mb-2">
@@ -1153,14 +1190,58 @@ export function ControlSidebar({
               ))}
             </div>
 
+            <div className="p-3 bg-zinc-950 border border-zinc-800 rounded-md space-y-2.5 mt-2">
+              <h3 className="text-xs font-semibold text-zinc-200">OHM / LHM Sensor-Bridge</h3>
+              <ToggleRow
+                label="LibreHardwareMonitor nutzen"
+                checked={config.lhmHttpEnabled !== false}
+                onChange={(v) => update('lhmHttpEnabled', v)}
+              />
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <FieldInput
+                    label="LHM Host"
+                    value={config.lhmHost ?? '127.0.0.1'}
+                    onChange={(v) => update('lhmHost', v)}
+                  />
+                </div>
+                <NumberField
+                  label="Port"
+                  value={config.lhmPort ?? 8085}
+                  onChange={(v) => update('lhmPort', Math.max(1, Math.min(65535, Math.round(v || 8085))))}
+                />
+              </div>
+              {onOpenLhmSensors && (
+                <button
+                  type="button"
+                  onClick={onOpenLhmSensors}
+                  className="w-full py-1.5 px-2.5 text-xs font-medium text-cyan-300 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/35 rounded transition-colors"
+                >
+                  Live-Sensoren öffnen (data.json)
+                </button>
+              )}
+            </div>
+
             <div className="p-3 bg-zinc-950 border border-zinc-800 rounded-md space-y-2 mt-2">
               <h3 className="text-xs font-semibold text-zinc-200">System-Diagnose (C++)</h3>
               <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono">
-                <div className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800/80 text-zinc-400">
-                  FPS: <span className="text-cyan-300">ETW/RTSS</span>
+                <div className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800/80 text-zinc-400 truncate">
+                  FPS: <span className="text-cyan-300">{telemetry?.fpsSource || 'ETW/RTSS'}</span>
                 </div>
-                <div className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800/80 text-zinc-400">
-                  GPU: <span className="text-emerald-300">NVML/ADL/LHM</span>
+                <div className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800/80 text-zinc-400 truncate">
+                  GPU: <span className="text-emerald-300">{telemetry?.diagGpuBackend || 'NVML/ADL/LHM'}</span>
+                </div>
+                <div className="col-span-2 px-2 py-1 rounded bg-zinc-900 border border-zinc-800/80 text-zinc-400 truncate">
+                  Bridge:{' '}
+                  <span
+                    className={
+                      telemetry?.diagSensorBridge?.includes('OK')
+                        ? 'text-emerald-300'
+                        : 'text-zinc-300'
+                    }
+                  >
+                    {telemetry?.diagSensorBridge || (config.lhmHttpEnabled === false ? 'AUS (deaktiviert)' : 'Bereit')}
+                  </span>
                 </div>
                 <div className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800/80 text-zinc-400">
                   Admin: <span className={config.requireAdmin ? 'text-emerald-300' : 'text-amber-300'}>{config.requireAdmin ? 'Ein' : 'Auto/Aus'}</span>
@@ -1557,11 +1638,112 @@ export function ControlSidebar({
           const gpuNow = telemetry?.gpuTempC ?? 0;
           const cpuExceeded = Boolean(telemetry && cpuNow >= cpuLimitC);
           const gpuExceeded = Boolean(telemetry && (gpuNow >= gpuLimitC || (telemetry.gpuHotspotC ?? 0) >= gpuLimitC + 12));
+          const fpsTarget = config.fpsTarget && config.fpsTarget > 0 ? config.fpsTarget : config.monitorRefreshHz;
+          const ftWarnMs = config.frametimeWarnMs ?? 16.7;
+          const ftCritMs = config.frametimeCritMs ?? 33.3;
+          const ftTargetMs = fpsTarget > 0 ? 1000 / fpsTarget : 0;
+          const ftMaxScale = Math.max(50, Math.ceil(ftCritMs / 10) * 10 + 10);
+          const ftPct = (v: number) => Math.max(0, Math.min(100, (v / ftMaxScale) * 100));
+          const ftWarnPct = ftPct(ftWarnMs);
+          const ftCritPct = ftPct(ftCritMs);
+          const ftNow = telemetry?.frametimeMs ?? (telemetry && telemetry.fps > 0 ? 1000 / telemetry.fps : 0);
+
+          const fpsTargetProfiles = [
+            {
+              id: 'eco',
+              label: 'Eco',
+              desc: 'Leise & stromsparend',
+              fpsTarget: 60,
+              frametimeWarnMs: 18.0,
+              frametimeCritMs: 33.3,
+              graphSmoothing: 25,
+              fpsBelowTargetAlert: true,
+            },
+            {
+              id: 'standard',
+              label: 'Standard',
+              desc: 'Ausgewogen für Gaming',
+              fpsTarget: 144,
+              frametimeWarnMs: 16.7,
+              frametimeCritMs: 33.3,
+              graphSmoothing: 0,
+              fpsBelowTargetAlert: false,
+            },
+            {
+              id: 'unlocked',
+              label: 'Unlocked',
+              desc: 'Maximale Bildrate (High-Hz)',
+              fpsTarget: 360,
+              frametimeWarnMs: 8.3,
+              frametimeCritMs: 16.7,
+              graphSmoothing: 0,
+              fpsBelowTargetAlert: false,
+            },
+          ] as const;
+
+          const activeFpsProfile = fpsTargetProfiles.find(
+            (p) =>
+              Math.round(fpsTarget) === p.fpsTarget &&
+              Math.abs(ftWarnMs - p.frametimeWarnMs) < 0.2 &&
+              Math.abs(ftCritMs - p.frametimeCritMs) < 0.2 &&
+              Math.round(config.graphSmoothing ?? 0) === p.graphSmoothing &&
+              Boolean(config.fpsBelowTargetAlert) === p.fpsBelowTargetAlert
+          );
+
+          const showTempSec = limitsFilter === 'all' || limitsFilter === 'temp';
+          const showFpsSec = limitsFilter === 'all' || limitsFilter === 'fps';
+          const showAlarmsSec = limitsFilter === 'all' || limitsFilter === 'alarms';
 
           return (
-          <>
-            <div className="space-y-3">
-              <h3 className="text-xs font-semibold text-zinc-200">Temperatur-Grenzwerte</h3>
+          <div className="space-y-2.5">
+            {/* Compact sub-filter for Limits / FPS */}
+            <div className="grid grid-cols-4 gap-1 p-0.5 bg-zinc-950 border border-zinc-800/90 rounded-md">
+              {(
+                [
+                  { id: 'all', label: 'Alle' },
+                  { id: 'temp', label: 'Temp' },
+                  { id: 'fps', label: 'FPS' },
+                  { id: 'alarms', label: 'Alarm' },
+                ] as const
+              ).map((item) => {
+                const active = limitsFilter === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setLimitsFilter(item.id);
+                      if (item.id === 'temp') setLimitsOpen((p) => ({ ...p, temp: true }));
+                      if (item.id === 'fps') setLimitsOpen((p) => ({ ...p, fps: true }));
+                      if (item.id === 'alarms') setLimitsOpen((p) => ({ ...p, alarms: true }));
+                    }}
+                    className={`py-1 text-[11px] font-medium rounded transition-colors ${
+                      active ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {showTempSec && (
+            <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => toggleLimitSection('temp')}
+                className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-zinc-900/60 transition-colors"
+              >
+                <span className="text-xs font-semibold text-zinc-200">Temperatur-Grenzwerte</span>
+                <span className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono tabular-nums text-zinc-500">
+                    {config.tempWarnC}° / {config.tempCritC}°C
+                  </span>
+                  <ChevronDown size={13} className={`text-zinc-500 transition-transform ${limitsOpen.temp ? 'rotate-180' : ''}`} />
+                </span>
+              </button>
+              {limitsOpen.temp && (
+              <div className="px-3 pb-3 pt-1 space-y-3 border-t border-zinc-800/70">
               <SliderRow
                 label="Warnung (Gelb)"
                 value={config.tempWarnC}
@@ -1628,51 +1810,437 @@ export function ControlSidebar({
                   </div>
                 )}
               </div>
-            </div>
 
-            <div className="space-y-3 pt-3 border-t border-zinc-800/80">
+              <div className="pt-2 border-t border-zinc-800/70 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-zinc-300">Individuelle Alarmlimits</span>
+                  <button
+                    type="button"
+                    onClick={() => onChange({ ...config, cpuTempLimitC: config.tempCritC, gpuTempLimitC: config.tempCritC })}
+                    className="text-[10px] text-zinc-500 hover:text-zinc-200 transition-colors"
+                  >
+                    Sync Krit.
+                  </button>
+                </div>
+                <SliderRow
+                  label="CPU-Alarmgrenze"
+                  value={cpuLimitC}
+                  min={50}
+                  max={105}
+                  unit="°C"
+                  onChange={(v) => update('cpuTempLimitC', v)}
+                />
+                <SliderRow
+                  label="GPU-Alarmgrenze"
+                  value={gpuLimitC}
+                  min={50}
+                  max={105}
+                  unit="°C"
+                  onChange={(v) => update('gpuTempLimitC', v)}
+                />
+              </div>
+              </div>
+              )}
+            </div>
+            )}
+
+            {showTempSec && (
+            <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => toggleLimitSection('load')}
+                className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-zinc-900/60 transition-colors"
+              >
+                <span className="text-xs font-semibold text-zinc-200">Auslastung &amp; Lüfter</span>
+                <span className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono tabular-nums text-zinc-500">
+                    {config.loadWarnPct}/{config.loadCritPct}% · {config.fanWarnRpm}
+                  </span>
+                  <ChevronDown size={13} className={`text-zinc-500 transition-transform ${limitsOpen.load ? 'rotate-180' : ''}`} />
+                </span>
+              </button>
+              {limitsOpen.load && (
+              <div className="px-3 pb-3 pt-2 space-y-3 border-t border-zinc-800/70">
+                <div className="space-y-2.5">
+                  <div className="text-[11px] font-semibold text-zinc-300">Auslastung (RAM / Load)</div>
+                  <SliderRow label="Warnung (Gelb)" value={config.loadWarnPct} min={40} max={90} unit="%" onChange={(v) => update('loadWarnPct', v)} />
+                  <SliderRow label="Kritisch (Rot)" value={config.loadCritPct} min={60} max={98} unit="%" onChange={(v) => update('loadCritPct', v)} />
+                </div>
+                <div className="space-y-2.5 pt-2 border-t border-zinc-800/70">
+                  <div className="text-[11px] font-semibold text-zinc-300">Lüfter-Drehzahl (RPM)</div>
+                  <SliderRow label="Warnung (Gelb)" value={config.fanWarnRpm} min={800} max={2500} step={100} unit=" RPM" onChange={(v) => update('fanWarnRpm', v)} />
+                  <SliderRow label="Kritisch (Rot)" value={config.fanCritRpm} min={1200} max={3200} step={100} unit=" RPM" onChange={(v) => update('fanCritRpm', v)} />
+                </div>
+              </div>
+              )}
+            </div>
+            )}
+
+            {showFpsSec && (
+            <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => toggleLimitSection('fps')}
+                className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-zinc-900/60 transition-colors"
+              >
+                <span className="text-xs font-semibold text-zinc-200">FPS-Ziel &amp; Frametime</span>
+                <span className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono tabular-nums text-zinc-500">
+                    {Math.round(fpsTarget)} FPS · {Math.round(config.graphSmoothing ?? 0)}%
+                  </span>
+                  <ChevronDown size={13} className={`text-zinc-500 transition-transform ${limitsOpen.fps ? 'rotate-180' : ''}`} />
+                </span>
+              </button>
+              {limitsOpen.fps && (
+              <div className="px-3 pb-3 pt-2 space-y-3 border-t border-zinc-800/70">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-zinc-200">Individuelle Alarmlimits</h3>
+                <span className="text-[11px] text-zinc-400">Monitor-Sync</span>
                 <button
                   type="button"
-                  onClick={() => onChange({ ...config, cpuTempLimitC: config.tempCritC, gpuTempLimitC: config.tempCritC })}
+                  onClick={() => update('fpsTarget', Math.max(30, Math.min(360, config.monitorRefreshHz)))}
                   className="text-[10px] text-zinc-500 hover:text-zinc-200 transition-colors"
                 >
-                  Sync Krit.
+                  Sync {config.monitorRefreshHz} Hz
                 </button>
               </div>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setFpsProfileOpen((o) => !o)}
+                  aria-expanded={fpsProfileOpen}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-zinc-800 bg-zinc-950 hover:border-zinc-700 transition-colors text-left"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-zinc-500 leading-none mb-1">FPS-Ziel-Profil</div>
+                    <div className="text-xs font-medium text-zinc-100 truncate">
+                      {activeFpsProfile ? activeFpsProfile.label : 'Benutzerdefiniert'}
+                      <span className="ml-1.5 font-mono text-[10px] text-zinc-400">
+                        {Math.round(fpsTarget)} FPS
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronDown
+                    size={14}
+                    className={`text-zinc-400 shrink-0 transition-transform ${fpsProfileOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {fpsProfileOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-20"
+                      onClick={() => setFpsProfileOpen(false)}
+                      aria-hidden="true"
+                    />
+                    <div
+                      role="listbox"
+                      className="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-md border border-zinc-700 bg-[#0d1118] shadow-xl overflow-hidden py-1"
+                    >
+                      {fpsTargetProfiles.map((profile) => {
+                        const isSelected = activeFpsProfile?.id === profile.id;
+                        return (
+                          <button
+                            key={profile.id}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            onClick={() => {
+                              onChange({
+                                ...config,
+                                fpsTarget: profile.fpsTarget,
+                                frametimeWarnMs: profile.frametimeWarnMs,
+                                frametimeCritMs: profile.frametimeCritMs,
+                                graphSmoothing: profile.graphSmoothing,
+                                fpsBelowTargetAlert: profile.fpsBelowTargetAlert,
+                              });
+                              setFpsProfileOpen(false);
+                              showFpsProfileToast(
+                                profile.label,
+                                `${profile.fpsTarget} FPS · FT ${profile.frametimeWarnMs.toFixed(1)}/${profile.frametimeCritMs.toFixed(1)} ms`
+                              );
+                            }}
+                            className={`w-full px-2.5 py-2 flex items-start justify-between gap-2 text-left transition-colors ${
+                              isSelected ? 'bg-zinc-800/80 text-zinc-100' : 'hover:bg-zinc-800/40 text-zinc-300'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-semibold">{profile.label}</span>
+                                <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
+                                  {profile.fpsTarget} FPS · FT {profile.frametimeWarnMs.toFixed(1)}/{profile.frametimeCritMs.toFixed(1)} ms
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-zinc-500 mt-0.5">{profile.desc}</div>
+                            </div>
+                            {isSelected && <Check size={13} className="text-zinc-100 shrink-0 mt-0.5" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+              <div className="flex items-end gap-1.5">
+                <div className="flex-1 min-w-0">
+                  <SliderRow
+                    label="FPS-Ziel"
+                    value={fpsTarget}
+                    min={30}
+                    max={360}
+                    step={1}
+                    unit=" FPS"
+                    onChange={(v) => update('fpsTarget', v)}
+                  />
+                </div>
+                <div className="flex items-center gap-1 shrink-0 mb-[1px]">
+                  <button
+                    type="button"
+                    onClick={() => update('fpsTarget', Math.max(30, Math.round(fpsTarget) - 1))}
+                    disabled={Math.round(fpsTarget) <= 30}
+                    title="FPS-Ziel um 1 verringern"
+                    aria-label="FPS-Ziel um 1 verringern"
+                    className={`h-[26px] w-[26px] flex items-center justify-center rounded-md border transition-colors ${
+                      Math.round(fpsTarget) <= 30
+                        ? 'border-zinc-800/70 bg-zinc-950/60 text-zinc-600 cursor-default'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100'
+                    }`}
+                  >
+                    <Minus size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => update('fpsTarget', Math.min(360, Math.round(fpsTarget) + 1))}
+                    disabled={Math.round(fpsTarget) >= 360}
+                    title="FPS-Ziel um 1 erhöhen"
+                    aria-label="FPS-Ziel um 1 erhöhen"
+                    className={`h-[26px] w-[26px] flex items-center justify-center rounded-md border transition-colors ${
+                      Math.round(fpsTarget) >= 360
+                        ? 'border-zinc-800/70 bg-zinc-950/60 text-zinc-600 cursor-default'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100'
+                    }`}
+                  >
+                    <Plus size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => update('fpsTarget', 60)}
+                    disabled={Math.round(fpsTarget) === 60}
+                    title="FPS-Ziel auf Standardwert (60 FPS) zurücksetzen"
+                    aria-label="FPS-Ziel auf 60 FPS zurücksetzen"
+                    className={`h-[26px] w-[26px] flex items-center justify-center rounded-md border transition-colors ${
+                      Math.round(fpsTarget) === 60
+                        ? 'border-zinc-800/70 bg-zinc-950/60 text-zinc-600 cursor-default'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100'
+                    }`}
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[60, 120, 144, 240].map((preset) => {
+                  const active = Math.round(fpsTarget) === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => update('fpsTarget', preset)}
+                      className={`py-1 rounded-md border text-[11px] font-mono tabular-nums font-medium transition-colors ${
+                        active
+                          ? 'bg-zinc-200 text-zinc-950 border-zinc-200'
+                          : 'bg-zinc-950 text-zinc-400 border-zinc-800 hover:border-zinc-700 hover:text-zinc-200'
+                      }`}
+                    >
+                      {preset} FPS
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-zinc-500 -mt-1.5">
+                <span>Ziel-Frametime</span>
+                <span className="text-zinc-300">{ftTargetMs.toFixed(1)} ms</span>
+              </div>
               <SliderRow
-                label="CPU-Alarmgrenze"
-                value={cpuLimitC}
-                min={50}
-                max={105}
-                unit="°C"
-                onChange={(v) => update('cpuTempLimitC', v)}
+                label="Frametime Warnung (Gelb)"
+                value={Number(ftWarnMs.toFixed(1))}
+                min={4}
+                max={50}
+                step={0.1}
+                unit=" ms"
+                onChange={(v) => {
+                  const clean = Number(v.toFixed(1));
+                  const nextCrit = Math.max(ftCritMs, Number((clean + 2).toFixed(1)));
+                  onChange({ ...config, frametimeWarnMs: clean, frametimeCritMs: Math.min(100, nextCrit) });
+                }}
               />
               <SliderRow
-                label="GPU-Alarmgrenze"
-                value={gpuLimitC}
-                min={50}
-                max={105}
-                unit="°C"
-                onChange={(v) => update('gpuTempLimitC', v)}
+                label="Frametime Kritisch (Rot)"
+                value={Number(ftCritMs.toFixed(1))}
+                min={8}
+                max={100}
+                step={0.1}
+                unit=" ms"
+                onChange={(v) => {
+                  const clean = Number(v.toFixed(1));
+                  const nextWarn = Math.min(ftWarnMs, Number((clean - 2).toFixed(1)));
+                  onChange({ ...config, frametimeCritMs: clean, frametimeWarnMs: Math.max(4, nextWarn) });
+                }}
               />
-            </div>
+              <SliderRow
+                label="Glättungsfaktor (Smoothing)"
+                value={Math.max(0, Math.min(100, Math.round(config.graphSmoothing ?? 0)))}
+                min={0}
+                max={100}
+                step={5}
+                unit="%"
+                onChange={(v) => update('graphSmoothing', v)}
+              />
+              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-zinc-500 -mt-1.5">
+                <span>0% Roh</span>
+                <span>50% Ausgewogen</span>
+                <span>100% Weich</span>
+              </div>
+              {(() => {
+                const rawWave = [52, 74, 38, 86, 61, 29, 78, 92, 44, 68, 83, 35, 72, 95, 58, 41, 80, 64, 88, 56];
+                const smPct = Math.max(0, Math.min(100, Math.round(config.graphSmoothing ?? 0)));
+                const alpha = 1 - (smPct / 100) * 0.88;
+                const smWave: number[] = [rawWave[0]];
+                let prev = rawWave[0];
+                for (let i = 1; i < rawWave.length; i++) {
+                  prev = smPct <= 0 ? rawWave[i] : alpha * rawWave[i] + (1 - alpha) * prev;
+                  smWave.push(prev);
+                }
+                const w = 240;
+                const h = 46;
+                const toPts = (arr: number[]) =>
+                  arr.map((v, i) => ({
+                    x: (i / (arr.length - 1)) * w,
+                    y: h - 5 - (v / 100) * (h - 10),
+                  }));
+                const toPolyline = (pts: { x: number; y: number }[]) =>
+                  pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+                const rawPts = toPts(rawWave);
+                const smPts = toPts(smWave);
+                const rawLine = toPolyline(rawPts);
+                const smLine = toPolyline(smPts);
+                const smArea = `M ${smPts[0].x.toFixed(1)} ${h} ` + smPts.map((p) => `L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ') + ` L ${w} ${h} Z`;
+                const accent = config.theme.fpsColor || '#38bdf8';
+                return (
+                  <div className="p-2 bg-zinc-950 border border-zinc-800/80 rounded-md space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                      <span className="flex items-center gap-1.5 text-zinc-500">
+                        <span className="inline-block w-3 border-t border-dashed border-zinc-500" />
+                        Roh
+                      </span>
+                      <span className="flex items-center gap-1.5 text-zinc-200">
+                        <span className="inline-block w-3 h-0.5 rounded-full" style={{ backgroundColor: accent }} />
+                        Geglättet · {smPct}%
+                      </span>
+                    </div>
+                    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-[46px] block" preserveAspectRatio="none">
+                      <line x1="0" y1={h * 0.25} x2={w} y2={h * 0.25} stroke="rgba(148,163,184,0.12)" strokeDasharray="2 3" />
+                      <line x1="0" y1={h * 0.5} x2={w} y2={h * 0.5} stroke="rgba(148,163,184,0.12)" strokeDasharray="2 3" />
+                      <line x1="0" y1={h * 0.75} x2={w} y2={h * 0.75} stroke="rgba(148,163,184,0.12)" strokeDasharray="2 3" />
+                      <path d={smArea} fill={accent} fillOpacity="0.14" />
+                      <polyline fill="none" stroke="rgba(148,163,184,0.45)" strokeWidth="1.2" strokeDasharray="3 2" points={rawLine} />
+                      <polyline fill="none" stroke={accent} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" points={smLine} />
+                    </svg>
+                  </div>
+                );
+              })()}
+              <div className="space-y-2 pt-2 border-t border-zinc-800/70">
+                <ToggleRow
+                  label="Warnung unter FPS-Ziel (Farbe & Rahmen)"
+                  checked={Boolean(config.fpsBelowTargetAlert)}
+                  onChange={(v) => update('fpsBelowTargetAlert', v)}
+                />
+                {config.fpsBelowTargetAlert && (
+                  <div className="space-y-2 pl-2 border-l border-zinc-800">
+                    <SliderRow
+                      label="Verzögerung (Hysterese)"
+                      value={Number((config.fpsAlertDelaySec ?? 2).toFixed(1))}
+                      min={0}
+                      max={10}
+                      step={0.5}
+                      unit=" s"
+                      onChange={(v) => update('fpsAlertDelaySec', Number(v.toFixed(1)))}
+                    />
+                    <ToggleRow
+                      label="Pulsieren bei FPS-Abfall"
+                      checked={Boolean(config.fpsAlertPulse)}
+                      onChange={(v) => update('fpsAlertPulse', v)}
+                    />
+                    <ToggleRow
+                      label="Warnton bei FPS-Abfall"
+                      checked={Boolean(config.fpsAlertSound)}
+                      onChange={(v) => update('fpsAlertSound', v)}
+                    />
+                  </div>
+                )}
+              </div>
 
-            <div className="space-y-3 pt-3 border-t border-zinc-800/80">
-              <h3 className="text-xs font-semibold text-zinc-200">Auslastung (RAM / Load)</h3>
-              <SliderRow label="Warnung (Gelb)" value={config.loadWarnPct} min={40} max={90} unit="%" onChange={(v) => update('loadWarnPct', v)} />
-              <SliderRow label="Kritisch (Rot)" value={config.loadCritPct} min={60} max={98} unit="%" onChange={(v) => update('loadCritPct', v)} />
+              <div className="p-2.5 bg-zinc-950 border border-zinc-800/80 rounded-md space-y-1.5">
+                <div className="h-2 rounded-full overflow-hidden flex bg-zinc-900">
+                  <div style={{ width: `${ftWarnPct}%`, backgroundColor: config.theme.barGood }} />
+                  <div style={{ width: `${Math.max(0, ftCritPct - ftWarnPct)}%`, backgroundColor: config.theme.barWarn }} />
+                  <div style={{ width: `${Math.max(0, 100 - ftCritPct)}%`, backgroundColor: config.theme.barCrit }} />
+                </div>
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-zinc-500">
+                  <span style={{ color: config.theme.barGood }}>&lt;{ftWarnMs.toFixed(1)} ms</span>
+                  <span style={{ color: config.theme.barWarn }}>Warn {ftWarnMs.toFixed(1)}</span>
+                  <span style={{ color: config.theme.barCrit }}>Krit {ftCritMs.toFixed(1)}</span>
+                </div>
+                {telemetry && telemetry.fps > 0 && (
+                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums pt-0.5">
+                    <span
+                      className={
+                        config.fpsBelowTargetAlert && telemetry.fps < fpsTarget
+                          ? telemetry.fps / fpsTarget < 0.75
+                            ? 'text-rose-400 font-semibold'
+                            : 'text-amber-300 font-semibold'
+                          : 'text-zinc-400'
+                      }
+                    >
+                      FPS: {Math.round(telemetry.fps)} / {fpsTarget}
+                      {config.fpsBelowTargetAlert && telemetry.fps < fpsTarget
+                        ? ` (−${Math.round(fpsTarget - telemetry.fps)})`
+                        : ''}
+                    </span>
+                    <span
+                      className={
+                        ftNow >= ftCritMs
+                          ? 'text-rose-400 font-semibold'
+                          : ftNow >= ftWarnMs
+                          ? 'text-amber-300 font-semibold'
+                          : 'text-emerald-300'
+                      }
+                    >
+                      FT: {ftNow.toFixed(1)} ms
+                    </span>
+                  </div>
+                )}
+              </div>
+              </div>
+              )}
             </div>
+            )}
 
-            <div className="space-y-3 pt-3 border-t border-zinc-800/80">
-              <h3 className="text-xs font-semibold text-zinc-200">Lüfter-Drehzahl (RPM)</h3>
-              <SliderRow label="Warnung (Gelb)" value={config.fanWarnRpm} min={800} max={2500} step={100} unit=" RPM" onChange={(v) => update('fanWarnRpm', v)} />
-              <SliderRow label="Kritisch (Rot)" value={config.fanCritRpm} min={1200} max={3200} step={100} unit=" RPM" onChange={(v) => update('fanCritRpm', v)} />
-            </div>
-
-            <div className="space-y-2 pt-3 border-t border-zinc-800/80">
-              <h3 className="text-xs font-semibold text-zinc-200">Audio- &amp; visuelle Alarme</h3>
+            {showAlarmsSec && (
+            <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => toggleLimitSection('alarms')}
+                className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-zinc-900/60 transition-colors"
+              >
+                <span className="text-xs font-semibold text-zinc-200">Audio- &amp; visuelle Alarme</span>
+                <span className="flex items-center gap-2">
+                  <span className={`text-[10px] font-mono ${config.tempAlertsEnabled !== false ? 'text-emerald-400' : 'text-zinc-500'}`}>
+                    {config.tempAlertsEnabled !== false ? 'Aktiv' : 'Aus'}
+                  </span>
+                  <ChevronDown size={13} className={`text-zinc-500 transition-transform ${limitsOpen.alarms ? 'rotate-180' : ''}`} />
+                </span>
+              </button>
+              {limitsOpen.alarms && (
+              <div className="px-3 pb-3 pt-2 space-y-2 border-t border-zinc-800/70">
               <ToggleRow
                 label="Alarme aktiv"
                 checked={config.tempAlertsEnabled !== false}
@@ -1713,14 +2281,48 @@ export function ControlSidebar({
                   </button>
                 )}
               </div>
+              </div>
+              )}
             </div>
+            )}
 
-            <div className="pt-4 border-t border-zinc-800/80 space-y-2">
-              <p className="text-[11px] text-zinc-400 leading-relaxed">
-                Alle Grenzwerte, CPU/GPU-Alarmlimits sowie Audio- und visuelle Alarme werden in <span className="font-mono text-zinc-200">config.ini</span> und das Windows-C++-Projekt übernommen.
-              </p>
+            {/* Live C++ & config.ini Parity Inspector */}
+            <div className="rounded-md border border-zinc-800/80 bg-zinc-950/60 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => toggleLimitSection('sync')}
+                className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-zinc-900/60 transition-colors"
+              >
+                <span className="text-xs font-semibold text-zinc-200">C++ &amp; config.ini Abgleich</span>
+                <span className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono text-emerald-400">Synchron</span>
+                  <ChevronDown size={13} className={`text-zinc-500 transition-transform ${limitsOpen.sync ? 'rotate-180' : ''}`} />
+                </span>
+              </button>
+              {limitsOpen.sync && (
+                <div className="px-3 pb-3 pt-2 space-y-1.5 border-t border-zinc-800/70 font-mono text-[10px] tabular-nums">
+                  {[
+                    ['fps_target', `${Math.round(fpsTarget)}`],
+                    ['frametime_warn_ms', `${ftWarnMs.toFixed(1)}`],
+                    ['frametime_crit_ms', `${ftCritMs.toFixed(1)}`],
+                    ['graph_smoothing', `${Math.max(0, Math.min(100, Math.round(config.graphSmoothing ?? 0)))}`],
+                    ['fps_below_target_alert', config.fpsBelowTargetAlert ? '1' : '0'],
+                    ['fps_alert_delay_sec', `${Number((config.fpsAlertDelaySec ?? 2).toFixed(1))}`],
+                    ['fps_alert_pulse', config.fpsAlertPulse ? '1' : '0'],
+                    ['fps_alert_sound', config.fpsAlertSound ? '1' : '0'],
+                  ].map(([k, v]) => (
+                    <div key={k} className="flex items-center justify-between gap-2 text-zinc-400">
+                      <span className="truncate">{k}</span>
+                      <span className="text-emerald-300 shrink-0">{v}</span>
+                    </div>
+                  ))}
+                  <p className="text-[10px] font-sans text-zinc-500 pt-1.5 leading-snug">
+                    1:1 identisch mit <span className="font-mono text-zinc-300">config.h</span>, <span className="font-mono text-zinc-300">renderer.cpp</span> und <span className="font-mono text-zinc-300">settings_ui.cpp</span>.
+                  </p>
+                </div>
+              )}
             </div>
-          </>
+          </div>
           );
         })()}
       </div>
@@ -1743,6 +2345,27 @@ export function ControlSidebar({
           Reset
         </button>
       </div>
+
+      {fpsToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          onClick={() => setFpsToast(null)}
+          className="absolute left-3 right-3 bottom-[58px] z-40 px-3 py-2 rounded-md border border-emerald-500/40 bg-[#0b1318]/95 backdrop-blur-sm shadow-xl flex items-center gap-2.5 cursor-pointer"
+        >
+          <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0">
+            <Check size={12} className="text-emerald-400" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-zinc-100 leading-tight truncate">
+              Profil „{fpsToast.label}“ geladen
+            </div>
+            <div className="text-[10px] font-mono tabular-nums text-emerald-300/85 leading-tight mt-0.5 truncate">
+              {fpsToast.detail}
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

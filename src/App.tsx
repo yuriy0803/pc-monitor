@@ -1,14 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
-import { Circle, Download, FolderArchive, Maximize2, PanelRightClose, PanelRightOpen, Square, TrendingUp } from 'lucide-react';
+import { Activity, Circle, Download, FolderArchive, Maximize2, PanelRightClose, PanelRightOpen, Square, TrendingUp } from 'lucide-react';
 import { CodeExplorer } from './components/CodeExplorer';
 import { ControlSidebar, type SidebarTabId } from './components/ControlSidebar';
 import { GuideView } from './components/GuideView';
+import { LhmSensorsView } from './components/LhmSensorsView';
 import { SensorPanel } from './components/SensorPanel';
 import { TempHistoryView } from './components/TempHistoryView';
 import { DEFAULT_CONFIG, PROFILE_BASELINES, QUICK_PROFILES, SCREENSHOT_TELEMETRY, applyQuickProfile } from './data/defaults';
 import { generateCppProject } from './generators/cppProject';
-import type { ActiveView, MonitorConfig, QuickProfileId, SimProfile, TelemetryData, TempHistorySample } from './types/monitor';
+import { buildLhmEndpointUrl, parseLhmJsonText } from './utils/lhmParser';
+import type {
+  ActiveView,
+  LhmConnectionStatus,
+  LhmDataSource,
+  LhmParseResult,
+  MonitorConfig,
+  QuickProfileId,
+  SimProfile,
+  TelemetryData,
+  TempHistorySample,
+} from './types/monitor';
 
 interface BenchRow {
   ts: string;
@@ -72,6 +84,7 @@ function seedTempHistory(base: TelemetryData, stepMs: number): TempHistorySample
     const rawFps = fpsHist[fi];
     const fps = rawFps > 0 ? clamp(rawFps + Math.sin(i * 0.42) * 8 + Math.cos(i * 0.19) * 5, 20, 240) : 0;
     const fpsLow1 = fps > 0 ? clamp(fps - 14 - Math.abs(Math.sin(i * 0.31)) * 12, 12, fps) : 0;
+    const fpsLow01 = fpsLow1 > 0 ? clamp(fpsLow1 - 10 - Math.abs(Math.cos(i * 0.27)) * 8, 8, fpsLow1) : 0;
     const frametimeMs = fps > 0 ? clamp(ftHist[fti] > 0 ? 1000 / fps + Math.sin(i * 0.29) * 0.45 : 1000 / fps, 1.0, 120.0) : 0;
     out.push({
       ts: now - (count - 1 - i) * safeStep,
@@ -83,6 +96,7 @@ function seedTempHistory(base: TelemetryData, stepMs: number): TempHistorySample
       fps,
       frametimeMs,
       fpsLow1,
+      fpsLow01,
     });
   }
   return out;
@@ -91,7 +105,7 @@ function seedTempHistory(base: TelemetryData, stepMs: number): TempHistorySample
 export default function App() {
   const [config, setConfig] = useState<MonitorConfig>(() => loadSavedConfig());
   const [activeView, setActiveView] = useState<ActiveView>('preview');
-  const [previewMode, setPreviewMode] = useState<'panel' | 'temps'>('panel');
+  const [previewMode, setPreviewMode] = useState<'panel' | 'temps' | 'sensors'>('panel');
   const [simProfile, setSimProfile] = useState<SimProfile>('live');
   const [telemetry, setTelemetry] = useState<TelemetryData>(PROFILE_BASELINES.gaming);
   const [tempHistory, setTempHistory] = useState<TempHistorySample[]>(() =>
@@ -105,6 +119,16 @@ export default function App() {
   const [benchCount, setBenchCount] = useState(0);
   const benchRowsRef = useRef<BenchRow[]>([]);
   const lastAlarmAudioRef = useRef<number>(0);
+
+  // OHM / LibreHardwareMonitor live sensor state
+  const [lhmResult, setLhmResult] = useState<LhmParseResult | null>(null);
+  const [lhmStatus, setLhmStatus] = useState<LhmConnectionStatus>('idle');
+  const [lhmError, setLhmError] = useState<string | null>(null);
+  const [lhmSource, setLhmSource] = useState<LhmDataSource>('none');
+  const [lhmLastUpdated, setLhmLastUpdated] = useState<number | null>(null);
+  const [lhmPolling, setLhmPolling] = useState(false);
+  const [lhmApplyToPreview, setLhmApplyToPreview] = useState(true);
+  const lhmFetchAbortRef = useRef<AbortController | null>(null);
 
   const playTempAlarmSound = useCallback(() => {
     try {
@@ -148,8 +172,191 @@ export default function App() {
     }
   }, [config]);
 
+  const applyLhmResultToPreview = useCallback(
+    (res: LhmParseResult) => {
+      const m = res.mappedTelemetry;
+      const sampleTs = Date.now();
+
+      setTelemetry((prev) => {
+        const cpuTempC = m.cpuTempC ?? prev.cpuTempC;
+        const gpuTempC = m.gpuTempC ?? prev.gpuTempC;
+        const gpuHotspotC = m.gpuHotspotC ?? prev.gpuHotspotC;
+        const fps = res.lhmFps > 0 ? res.lhmFps : prev.fps;
+        const frametimeMs = res.lhmFps > 0 ? 1000 / res.lhmFps : prev.frametimeMs;
+        const nextCpuTempHistory =
+          m.cpuTempC !== undefined
+            ? [...(prev.cpuTempHistory ?? new Array(16).fill(cpuTempC)).slice(1), cpuTempC]
+            : prev.cpuTempHistory;
+        const nextGpuTempHistory =
+          m.gpuTempC !== undefined
+            ? [...(prev.gpuTempHistory ?? new Array(16).fill(gpuTempC)).slice(1), gpuTempC]
+            : prev.gpuTempHistory;
+        const nextVramMb = m.gpuVramUsedMb ?? prev.gpuVramUsedMb;
+        const nextGpuVramHistory =
+          m.gpuVramUsedMb !== undefined
+            ? [...(prev.gpuVramHistory ?? new Array(32).fill(nextVramMb)).slice(1), nextVramMb]
+            : prev.gpuVramHistory;
+        const nextFpsHistory =
+          res.lhmFps > 0 ? [...prev.fpsHistory.slice(1), fps] : prev.fpsHistory;
+        const nextFtHistory =
+          res.lhmFps > 0 && frametimeMs !== undefined
+            ? [...(prev.frametimeHistory ?? new Array(36).fill(0)).slice(1), frametimeMs]
+            : prev.frametimeHistory;
+
+        return {
+          ...prev,
+          ...m,
+          cpuTempC,
+          cpuPeakTempC: Math.max(prev.cpuPeakTempC, cpuTempC),
+          cpuTempHistory: nextCpuTempHistory,
+          gpuTempC,
+          gpuHotspotC,
+          gpuPeakTempC: Math.max(prev.gpuPeakTempC, gpuTempC),
+          gpuTempHistory: nextGpuTempHistory,
+          gpuVramHistory: nextGpuVramHistory,
+          fps,
+          frametimeMs,
+          fpsHistory: nextFpsHistory,
+          frametimeHistory: nextFtHistory,
+          hasLiveTempSensor: res.hasLiveTempSensor,
+          diagSensorBridge: res.diagSensorBridge,
+          diagGpuBackend: res.diagGpuBackend,
+          fpsSource: res.fpsSource || prev.fpsSource,
+        };
+      });
+
+      if (m.cpuTempC !== undefined || m.gpuTempC !== undefined || res.lhmFps > 0) {
+        setTempHistory((hist) => {
+          const last = hist[hist.length - 1];
+          const entry: TempHistorySample = {
+            ts: sampleTs,
+            cpuTempC: m.cpuTempC ?? last?.cpuTempC ?? 0,
+            gpuTempC: m.gpuTempC ?? last?.gpuTempC ?? 0,
+            gpuHotspotC: m.gpuHotspotC ?? last?.gpuHotspotC ?? 0,
+            cpuLoad: m.cpuLoad ?? last?.cpuLoad ?? 0,
+            gpuLoad: m.gpuLoad ?? last?.gpuLoad ?? 0,
+            fps: res.lhmFps > 0 ? res.lhmFps : last?.fps ?? 0,
+            frametimeMs: res.lhmFps > 0 ? 1000 / res.lhmFps : last?.frametimeMs ?? 0,
+            fpsLow1: last?.fpsLow1 ?? 0,
+          };
+          const updated = [...hist, entry];
+          return updated.length > MAX_TEMP_HISTORY_SAMPLES
+            ? updated.slice(updated.length - MAX_TEMP_HISTORY_SAMPLES)
+            : updated;
+        });
+      }
+    },
+    []
+  );
+
+  const loadLhmJsonText = useCallback(
+    (text: string, source: 'file' | 'paste'): { ok: boolean; error?: string } => {
+      const parsed = parseLhmJsonText(text, {
+        lhmHttpEnabled: config.lhmHttpEnabled,
+        gpuMaxFanRpm: config.gpuMaxFanRpm,
+      });
+      if (!parsed.ok) {
+        setLhmError(parsed.error);
+        setLhmStatus('error');
+        return { ok: false, error: parsed.error };
+      }
+      setLhmResult(parsed.result);
+      setLhmSource(source);
+      setLhmStatus('connected');
+      setLhmError(null);
+      setLhmLastUpdated(Date.now());
+      if (lhmApplyToPreview) {
+        applyLhmResultToPreview(parsed.result);
+      }
+      return { ok: true };
+    },
+    [config.lhmHttpEnabled, config.gpuMaxFanRpm, lhmApplyToPreview, applyLhmResultToPreview]
+  );
+
+  const fetchLhmData = useCallback(async () => {
+    if (config.lhmHttpEnabled === false) {
+      setLhmStatus('disabled');
+      setLhmError('LHM HTTP ist deaktiviert.');
+      return;
+    }
+    const url = buildLhmEndpointUrl(config.lhmHost ?? '127.0.0.1', config.lhmPort ?? 8085);
+    lhmFetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    lhmFetchAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 2000);
+
+    setLhmStatus('connecting');
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+      }
+      const text = await res.text();
+      const parsed = parseLhmJsonText(text, {
+        lhmHttpEnabled: config.lhmHttpEnabled,
+        gpuMaxFanRpm: config.gpuMaxFanRpm,
+      });
+      if (!parsed.ok) {
+        setLhmStatus('error');
+        setLhmError(parsed.error);
+        return;
+      }
+      setLhmResult(parsed.result);
+      setLhmSource('http');
+      setLhmStatus('connected');
+      setLhmError(null);
+      setLhmLastUpdated(Date.now());
+      if (lhmApplyToPreview) {
+        applyLhmResultToPreview(parsed.result);
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        setLhmStatus('error');
+        setLhmError(`Zeitüberschreitung bei ${url}. Läuft der OHM/LHM Web Server?`);
+      } else {
+        const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
+        const hint = isHttps
+          ? ' Browser blockieren HTTP-Zugriffe auf localhost aus einer HTTPS-Seite (CORS / Mixed Content) — nutze „data.json“ oder „JSON“.'
+          : ' Prüfe, ob LibreHardwareMonitor / OpenHardwareMonitor Web Server läuft.';
+        setLhmStatus('error');
+        setLhmError(`${url} nicht erreichbar (${err instanceof Error ? err.message : 'Netzwerkfehler'}).${hint}`);
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  }, [config.lhmHttpEnabled, config.lhmHost, config.lhmPort, config.gpuMaxFanRpm, lhmApplyToPreview, applyLhmResultToPreview]);
+
+  useEffect(() => {
+    if (!lhmPolling || config.lhmHttpEnabled === false) return;
+    void fetchLhmData();
+    const id = window.setInterval(() => {
+      void fetchLhmData();
+    }, Math.max(1000, config.refreshMs));
+    return () => {
+      window.clearInterval(id);
+      lhmFetchAbortRef.current?.abort();
+    };
+  }, [lhmPolling, config.lhmHttpEnabled, config.refreshMs, fetchLhmData]);
+
+  // Keep preview synced immediately when user toggles lhmApplyToPreview on with loaded data
+  useEffect(() => {
+    if (lhmApplyToPreview && lhmResult) {
+      applyLhmResultToPreview(lhmResult);
+    }
+  }, [lhmApplyToPreview, lhmResult, applyLhmResultToPreview]);
+
+  const lhmOwnsPreview = Boolean(lhmApplyToPreview && lhmResult && lhmResult.foundAny);
+
   // Sync static profiles or animate dynamic live mode
   useEffect(() => {
+    if (lhmOwnsPreview) {
+      return;
+    }
+
     if (simProfile === 'screenshot') {
       const next = {
         ...SCREENSHOT_TELEMETRY,
@@ -221,6 +428,7 @@ export default function App() {
           fps,
           frametimeMs,
           fpsLow1,
+          fpsLow01,
         };
         const updated = [...hist, entry];
         return updated.length > MAX_TEMP_HISTORY_SAMPLES
@@ -233,6 +441,8 @@ export default function App() {
         const nextFpsHistory = [...prev.fpsHistory.slice(1), fps];
         const nextCpuTempHistory = [...(prev.cpuTempHistory ?? new Array(16).fill(cpuTempC)).slice(1), cpuTempC];
         const nextGpuTempHistory = [...(prev.gpuTempHistory ?? new Array(16).fill(gpuTempC)).slice(1), gpuTempC];
+        const nextGpuVramUsedMb = clamp(2200 + (gpuLoad / 100) * (config.gpuVramTotalMb * 0.68), 1100, config.gpuVramTotalMb);
+        const nextGpuVramHistory = [...(prev.gpuVramHistory ?? new Array(32).fill(nextGpuVramUsedMb)).slice(1), nextGpuVramUsedMb];
         const nonZeroFps = nextFpsHistory.filter((v) => v > 0);
         const fpsHigh = nonZeroFps.length ? Math.max(...nonZeroFps) : 0;
         const fpsAvg = nonZeroFps.length
@@ -261,7 +471,8 @@ export default function App() {
           gpuVoltageV,
           gpuFanRpm,
           gpuFanPct,
-          gpuVramUsedMb: clamp(2200 + (gpuLoad / 100) * (config.gpuVramTotalMb * 0.68), 1100, config.gpuVramTotalMb),
+          gpuVramUsedMb: nextGpuVramUsedMb,
+          gpuVramHistory: nextGpuVramHistory,
 
           ramLoad,
           ramUsedMb,
@@ -295,7 +506,7 @@ export default function App() {
     }, Math.max(350, config.refreshMs));
 
     return () => window.clearInterval(interval);
-  }, [simProfile, config.refreshMs, config.ramTotalMb, config.cpuTdpW, config.cpuMaxClockMhz, config.cpuMaxFanRpm, config.gpuTdpW, config.gpuMaxClockMhz, config.gpuMaxFanRpm, config.gpuVramTotalMb, config.monitorRefreshHz, config.drives]);
+  }, [lhmOwnsPreview, simProfile, config.refreshMs, config.ramTotalMb, config.cpuTdpW, config.cpuMaxClockMhz, config.cpuMaxFanRpm, config.gpuTdpW, config.gpuMaxClockMhz, config.gpuMaxFanRpm, config.gpuVramTotalMb, config.monitorRefreshHz, config.drives]);
 
   // Keep drive percentages synced immediately when editing drives
   useEffect(() => {
@@ -561,6 +772,22 @@ export default function App() {
                   <span className="hidden sm:inline">Verlauf</span>
                 </button>
                 <button
+                  type="button"
+                  onClick={() => setPreviewMode((m) => (m === 'sensors' ? 'panel' : 'sensors'))}
+                  title="OpenHardwareMonitor / LibreHardwareMonitor Live-Sensoren (1:1 mit C++)"
+                  className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium border rounded transition-colors whitespace-nowrap ${
+                    previewMode === 'sensors'
+                      ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
+                      : 'text-slate-300 hover:text-slate-100 bg-slate-900/80 hover:bg-slate-800 border-slate-800'
+                  }`}
+                >
+                  <Activity size={13} />
+                  <span className="hidden sm:inline">Sensoren</span>
+                  {lhmResult?.foundAny && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                  )}
+                </button>
+                <button
                   onClick={() => {
                     setPreviewMode('panel');
                     setIsFullscreen(true);
@@ -587,9 +814,38 @@ export default function App() {
                 <TempHistoryView
                   config={config}
                   samples={tempHistory}
-                  isLive={simProfile === 'live'}
+                  isLive={simProfile === 'live' || (lhmPolling && lhmApplyToPreview)}
                   onBack={() => setPreviewMode('panel')}
                   onClear={() => setTempHistory([])}
+                />
+              ) : previewMode === 'sensors' && !isFullscreen ? (
+                <LhmSensorsView
+                  config={config}
+                  onConfigChange={setConfig}
+                  result={lhmResult}
+                  status={lhmStatus}
+                  error={lhmError}
+                  source={lhmSource}
+                  lastUpdated={lhmLastUpdated}
+                  isPolling={lhmPolling}
+                  applyToPreview={lhmApplyToPreview}
+                  vramHistory={telemetry.gpuVramHistory}
+                  vramTotalMb={lhmResult?.gpuVramTotalMb ?? config.gpuVramTotalMb}
+                  onTogglePolling={() => setLhmPolling((v) => !v)}
+                  onToggleApplyToPreview={() => setLhmApplyToPreview((v) => !v)}
+                  onFetchNow={() => {
+                    void fetchLhmData();
+                  }}
+                  onLoadJsonText={loadLhmJsonText}
+                  onClear={() => {
+                    setLhmResult(null);
+                    setLhmSource('none');
+                    setLhmLastUpdated(null);
+                    setLhmError(null);
+                    setLhmStatus('idle');
+                    setLhmPolling(false);
+                  }}
+                  onBack={() => setPreviewMode('panel')}
                 />
               ) : (
                 <SensorPanel
@@ -623,6 +879,11 @@ export default function App() {
                 onTabChange={setSidebarTab}
                 telemetry={telemetry}
                 onTestAlarmSound={playTempAlarmSound}
+                onOpenLhmSensors={() => {
+                  if (isFullscreen) setIsFullscreen(false);
+                  setActiveView('preview');
+                  setPreviewMode('sensors');
+                }}
               />
             </div>
           )}

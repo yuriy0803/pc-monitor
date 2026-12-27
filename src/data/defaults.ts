@@ -263,6 +263,14 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   loadCritPct: 90,
   fanWarnRpm: 1600,
   fanCritRpm: 2200,
+  fpsTarget: 144,
+  frametimeWarnMs: 16.7,
+  frametimeCritMs: 33.3,
+  graphSmoothing: 0,
+  fpsBelowTargetAlert: false,
+  fpsAlertDelaySec: 2,
+  fpsAlertPulse: false,
+  fpsAlertSound: false,
 
   barStyle: 'flat',
   cardRadius: 18,
@@ -347,6 +355,9 @@ export const DEFAULT_CONFIG: MonitorConfig = {
   autoGameProfile: false,
   autoGameThresholdPct: 45,
   fpsGamesOnly: true,
+  lhmHttpEnabled: true,
+  lhmHost: '127.0.0.1',
+  lhmPort: 8085,
 
   theme: COLOR_THEMES[0],
 };
@@ -484,6 +495,11 @@ export const SCREENSHOT_TELEMETRY: TelemetryData = {
   gpuFanRpm: 0,
   gpuFanPct: 0,
   gpuVramUsedMb: 2331,
+  gpuVramHistory: [
+    2180, 2210, 2195, 2240, 2280, 2255, 2290, 2310, 2285, 2320, 2345, 2315,
+    2295, 2330, 2360, 2340, 2310, 2290, 2325, 2350, 2370, 2345, 2330, 2315,
+    2305, 2320, 2340, 2355, 2340, 2325, 2338, 2331,
+  ],
   gpuPeakTempC: 56,
   gpuTempHistory: [46, 47, 48, 48, 49, 50, 49, 50, 51, 50, 51, 52, 51, 50, 51, 51],
 
@@ -544,6 +560,11 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     gpuClockMhz: 520,
     gpuFanRpm: 0,
     gpuVramUsedMb: 1240,
+    gpuVramHistory: [
+      1180, 1200, 1190, 1210, 1225, 1215, 1230, 1240, 1220, 1210, 1235, 1250,
+      1240, 1225, 1215, 1230, 1245, 1255, 1240, 1230, 1220, 1235, 1245, 1250,
+      1235, 1225, 1230, 1240, 1250, 1245, 1238, 1240,
+    ],
     gpuPeakTempC: 46,
     ramLoad: 29,
     ramUsedMb: 9400,
@@ -579,6 +600,11 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     gpuFanRpm: 1940,
     gpuFanPct: 65,
     gpuVramUsedMb: 14820,
+    gpuVramHistory: [
+      12450, 12780, 13040, 13210, 13580, 13720, 13640, 13910, 14120, 14050, 14280, 14460,
+      14320, 14190, 14410, 14630, 14790, 14650, 14510, 14740, 14920, 15110, 14980, 14830,
+      14690, 14880, 15020, 14910, 14760, 14850, 14890, 14820,
+    ],
     gpuPeakTempC: 71,
     gpuTempHistory: [58, 60, 63, 65, 66, 68, 67, 69, 70, 68, 69, 71, 69, 68, 69, 69],
     ramLoad: 64,
@@ -638,6 +664,11 @@ export const PROFILE_BASELINES: Record<'idle' | 'gaming' | 'stress', TelemetryDa
     gpuVoltageV: 1.14,
     gpuFanRpm: 2880,
     gpuVramUsedMb: 21460,
+    gpuVramHistory: [
+      18920, 19340, 19680, 20120, 20450, 20310, 20690, 20940, 21120, 21040, 21280, 21410,
+      21320, 21540, 21680, 21510, 21390, 21620, 21780, 21640, 21490, 21580, 21720, 21610,
+      21440, 21560, 21690, 21590, 21480, 21520, 21490, 21460,
+    ],
     gpuPeakTempC: 83,
     ramLoad: 89,
     ramUsedMb: 28848,
@@ -787,6 +818,14 @@ load_warn_pct=${config.loadWarnPct}
 load_crit_pct=${config.loadCritPct}
 fan_warn_rpm=${config.fanWarnRpm}
 fan_crit_rpm=${config.fanCritRpm}
+fps_target=${Math.max(30, Math.min(360, Math.round(config.fpsTarget ?? config.monitorRefreshHz ?? 144)))}
+frametime_warn_ms=${(config.frametimeWarnMs ?? 16.7).toFixed(1)}
+frametime_crit_ms=${(config.frametimeCritMs ?? 33.3).toFixed(1)}
+graph_smoothing=${Math.max(0, Math.min(100, Math.round(config.graphSmoothing ?? 0)))}
+fps_below_target_alert=${config.fpsBelowTargetAlert ? 1 : 0}
+fps_alert_delay_sec=${Math.max(0, Math.min(10, Number((config.fpsAlertDelaySec ?? 2).toFixed(1))))}
+fps_alert_pulse=${config.fpsAlertPulse ? 1 : 0}
+fps_alert_sound=${config.fpsAlertSound ? 1 : 0}
 temp_alerts_enabled=${config.tempAlertsEnabled !== false ? 1 : 0}
 temp_alert_highlight=${config.tempAlertHighlight !== false ? 1 : 0}
 temp_alert_pulse=${config.tempAlertPulse !== false ? 1 : 0}
@@ -831,10 +870,10 @@ window_opacity=${config.windowOpacity ?? 100}
 
 [Sensors]
 ; Optional: LibreHardwareMonitor Remote Web Server (für exakte Ryzen/Radeon Temperaturen & Lüfter)
-lhm_http_enabled=1
+lhm_http_enabled=${config.lhmHttpEnabled === false ? 0 : 1}
 ping_interval_sec=${config.pingIntervalSec ?? 30}
-lhm_host=127.0.0.1
-lhm_port=8085
+lhm_host=${(config.lhmHost ?? '127.0.0.1').trim() || '127.0.0.1'}
+lhm_port=${Math.max(1, Math.min(65535, Math.round(config.lhmPort ?? 8085)))}
 ; FPS nur in Spielen messen (Browser wie Chrome/Edge/Firefox & Desktop-Apps ignorieren)
 fps_games_only=${config.fpsGamesOnly === false ? 0 : 1}
 ; Optionale Zusatz-Ausschlussliste (kommagetrennt, z. B. meineapp.exe,launcher.exe)
@@ -980,6 +1019,14 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'load_crit_pct') { next.loadCritPct = toNum(val, next.loadCritPct); applied++; }
       else if (key === 'fan_warn_rpm') { next.fanWarnRpm = toNum(val, next.fanWarnRpm); applied++; }
       else if (key === 'fan_crit_rpm') { next.fanCritRpm = toNum(val, next.fanCritRpm); applied++; }
+      else if (key === 'fps_target') { next.fpsTarget = Math.max(30, Math.min(360, Math.round(toNum(val, next.monitorRefreshHz ?? 144)))); applied++; }
+      else if (key === 'frametime_warn_ms') { next.frametimeWarnMs = Math.max(4, Math.min(60, Number(toNum(val, 16.7).toFixed(1)))); applied++; }
+      else if (key === 'frametime_crit_ms') { next.frametimeCritMs = Math.max(8, Math.min(120, Number(toNum(val, 33.3).toFixed(1)))); applied++; }
+      else if (key === 'graph_smoothing') { next.graphSmoothing = Math.max(0, Math.min(100, Math.round(toNum(val, 0)))); applied++; }
+      else if (key === 'fps_below_target_alert') { next.fpsBelowTargetAlert = toBool(val); applied++; }
+      else if (key === 'fps_alert_delay_sec') { next.fpsAlertDelaySec = Math.max(0, Math.min(10, Number(toNum(val, 2).toFixed(1)))); applied++; }
+      else if (key === 'fps_alert_pulse') { next.fpsAlertPulse = toBool(val); applied++; }
+      else if (key === 'fps_alert_sound') { next.fpsAlertSound = toBool(val); applied++; }
       else if (key === 'temp_alerts_enabled') { next.tempAlertsEnabled = toBool(val); applied++; }
       else if (key === 'temp_alert_highlight') { next.tempAlertHighlight = toBool(val); applied++; }
       else if (key === 'temp_alert_pulse') { next.tempAlertPulse = toBool(val); applied++; }
@@ -1024,6 +1071,16 @@ export function parseConfigIni(iniText: string, base: MonitorConfig): { config: 
       else if (key === 'window_opacity') { next.windowOpacity = Math.max(20, Math.min(100, Math.round(toNum(val, 100)))); applied++; }
     } else if (section === 'Sensors') {
       if (key === 'fps_games_only') { next.fpsGamesOnly = toBool(val); applied++; }
+      else if (key === 'lhm_http_enabled') { next.lhmHttpEnabled = toBool(val); applied++; }
+      else if (key === 'lhm_host' && val) { next.lhmHost = val; applied++; }
+      else if (key === 'lhm_port') {
+        const port = Math.round(toNum(val, next.lhmPort ?? 8085));
+        if (port >= 1 && port <= 65535) { next.lhmPort = port; applied++; }
+      }
+      else if (key === 'ping_interval_sec') {
+        next.pingIntervalSec = Math.max(5, Math.min(300, Math.round(toNum(val, next.pingIntervalSec ?? 30))));
+        applied++;
+      }
     }
   }
 

@@ -1,10 +1,36 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Highcharts from 'highcharts';
-import { ArrowLeft, Download, Pause, Play, Trash2 } from 'lucide-react';
+import { ArrowLeft, Download, Pause, Play, RotateCcw, Save, Trash2, X } from 'lucide-react';
 import type { MonitorConfig, TempHistorySample } from '../types/monitor';
 
 type RangeKey = '60' | '180' | '300' | 'all';
 type HistoryTab = 'temps' | 'fps';
+
+interface SavedFpsSession {
+  id: string;
+  name: string;
+  ts: number;
+  samples: number;
+  avgFps: number;
+  low1: number;
+  low01: number;
+  avgFt: number;
+  maxFt: number;
+  stutters: number;
+}
+
+const SESSIONS_KEY = 'pc-monitor-studio-fps-sessions-v1';
+
+function loadSavedSessions(): SavedFpsSession[] {
+  try {
+    const raw = localStorage.getItem(SESSIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
 
 interface TempHistoryViewProps {
   config: MonitorConfig;
@@ -57,6 +83,25 @@ function getTempStatus(tempC: number, warnC: number, critC: number, barGood: str
   return { label: 'Nominal', color: barGood };
 }
 
+function smoothSeries(values: number[], smoothingPct: number): number[] {
+  const pct = Math.max(0, Math.min(100, smoothingPct));
+  if (pct <= 0 || values.length < 2) return values;
+  const alpha = 1 - (pct / 100) * 0.88;
+  const out: number[] = [values[0]];
+  let prev = values[0];
+  for (let i = 1; i < values.length; i++) {
+    const v = values[i];
+    if (v <= 0 && prev <= 0) {
+      out.push(0);
+      prev = 0;
+    } else {
+      prev = alpha * v + (1 - alpha) * prev;
+      out.push(prev);
+    }
+  }
+  return out;
+}
+
 function getFpsStatus(fps: number, low1: number, barGood: string, barWarn: string, barCrit: string) {
   if (fps <= 0) return { label: 'Leerlauf', color: '#94a3b8' };
   const dropRatio = fps > 0 ? low1 / fps : 1;
@@ -80,8 +125,14 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
   // FPS series toggles
   const [showFps, setShowFps] = useState(true);
   const [showLow1, setShowLow1] = useState(true);
+  const [showLow01, setShowLow01] = useState(false);
   const [showFrametime, setShowFrametime] = useState(true);
   const [showHzLimit, setShowHzLimit] = useState(true);
+  const [showStutters, setShowStutters] = useState(true);
+
+  const [zoomBounds, setZoomBounds] = useState<{ min: number; max: number } | null>(null);
+  const [savedSessions, setSavedSessions] = useState<SavedFpsSession[]>(() => loadSavedSessions());
+  const [compareSessionId, setCompareSessionId] = useState<string>('');
 
   const [isPaused, setIsPaused] = useState(false);
   const [frozenSamples, setFrozenSamples] = useState<TempHistorySample[] | null>(null);
@@ -92,13 +143,21 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
   const activeSamples = isPaused && frozenSamples ? frozenSamples : samples;
 
   const visibleSamples = useMemo(() => {
-    if (range === 'all' || activeSamples.length === 0) return activeSamples;
-    const cutoffSec = Number(range);
-    const latestTs = activeSamples[activeSamples.length - 1].ts;
-    const cutoffTs = latestTs - cutoffSec * 1000;
-    const filtered = activeSamples.filter((s) => s.ts >= cutoffTs);
-    return filtered.length >= 2 ? filtered : activeSamples.slice(-Math.min(activeSamples.length, 30));
-  }, [activeSamples, range]);
+    if (activeSamples.length === 0) return activeSamples;
+    let base = activeSamples;
+    if (range !== 'all') {
+      const cutoffSec = Number(range);
+      const latestTs = activeSamples[activeSamples.length - 1].ts;
+      const cutoffTs = latestTs - cutoffSec * 1000;
+      const filtered = activeSamples.filter((s) => s.ts >= cutoffTs);
+      base = filtered.length >= 2 ? filtered : activeSamples.slice(-Math.min(activeSamples.length, 30));
+    }
+    if (zoomBounds) {
+      const zoomed = base.filter((s) => s.ts >= zoomBounds.min && s.ts <= zoomBounds.max);
+      if (zoomed.length >= 2) return zoomed;
+    }
+    return base;
+  }, [activeSamples, range, zoomBounds]);
 
   const tempStats = useMemo(() => {
     const cpu = computeStats(visibleSamples.map((s) => s.cpuTempC));
@@ -109,6 +168,12 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
     const gpuHeadroom = config.tempCritC - gpu.current;
     return { cpu, gpu, hotspot, delta, cpuHeadroom, gpuHeadroom };
   }, [visibleSamples, config.tempCritC]);
+
+  const effectiveFpsTarget = config.fpsTarget && config.fpsTarget > 0 ? config.fpsTarget : config.monitorRefreshHz;
+  const ftWarnMs = config.frametimeWarnMs ?? 16.7;
+  const ftCritMs = config.frametimeCritMs ?? 33.3;
+  const graphSmoothing = config.graphSmoothing ?? 0;
+  const fpsBelowTargetAlert = Boolean(config.fpsBelowTargetAlert);
 
   const fpsStats = useMemo(() => {
     const fpsArr = visibleSamples.map((s) => s.fps ?? 0);
@@ -122,15 +187,63 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
     const currentFps = fpsArr.length ? fpsArr[fpsArr.length - 1] : 0;
     const currentLow1 = lowArr.length ? lowArr[lowArr.length - 1] : 0;
     const currentFt = ftArr.length ? ftArr[ftArr.length - 1] : 0;
-    const hzPct = config.monitorRefreshHz > 0 ? Math.min(100, (currentFps / config.monitorRefreshHz) * 100) : 0;
+    const low01Arr = visibleSamples.map((s) => s.fpsLow01 ?? (s.fpsLow1 && s.fpsLow1 > 0 ? s.fpsLow1 * 0.84 : 0));
+    const nonZeroLow01 = low01Arr.filter((v) => v > 0);
+    const low01 = computeStats(nonZeroLow01.length ? nonZeroLow01 : [0]);
+    const stutters = ftArr.filter((v) => v >= ftCritMs).length;
+    const hzPct = effectiveFpsTarget > 0 ? Math.min(100, (currentFps / effectiveFpsTarget) * 100) : 0;
     return {
       fps: { ...fps, current: currentFps },
       low1: { ...low1, current: currentLow1 },
+      low01,
       ft: { ...ft, current: currentFt },
+      stutters,
       hzPct,
       hasActiveFps: nonZeroFps.length > 0,
     };
-  }, [visibleSamples, config.monitorRefreshHz]);
+  }, [visibleSamples, effectiveFpsTarget, ftCritMs]);
+
+  const compareSession = useMemo(
+    () => savedSessions.find((s) => s.id === compareSessionId) ?? null,
+    [savedSessions, compareSessionId]
+  );
+
+  const handleSaveSession = () => {
+    if (!fpsStats.hasActiveFps || visibleSamples.length < 2) return;
+    const now = Date.now();
+    const labelTime = new Date(now).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    const entry: SavedFpsSession = {
+      id: `sess-${now}`,
+      name: `Session ${labelTime}`,
+      ts: now,
+      samples: visibleSamples.length,
+      avgFps: Number(fpsStats.fps.avg.toFixed(1)),
+      low1: Number(fpsStats.low1.avg.toFixed(1)),
+      low01: Number(fpsStats.low01.avg.toFixed(1)),
+      avgFt: Number(fpsStats.ft.avg.toFixed(2)),
+      maxFt: Number(fpsStats.ft.max.toFixed(2)),
+      stutters: fpsStats.stutters,
+    };
+    const next = [entry, ...savedSessions].slice(0, 6);
+    setSavedSessions(next);
+    setCompareSessionId(entry.id);
+    try {
+      localStorage.setItem(SESSIONS_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota errors
+    }
+  };
+
+  const handleDeleteSession = (id: string) => {
+    const next = savedSessions.filter((s) => s.id !== id);
+    setSavedSessions(next);
+    if (compareSessionId === id) setCompareSessionId('');
+    try {
+      localStorage.setItem(SESSIONS_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota errors
+    }
+  };
 
   const recentTempPeaks = useMemo(() => {
     if (visibleSamples.length === 0) return [];
@@ -248,6 +361,18 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
         spacing: [0, 0, 0, 0],
         animation: false,
         style: { fontFamily: '"JetBrains Mono", ui-monospace, monospace' },
+        zooming: { type: 'x' },
+        resetZoomButton: { theme: { style: { display: 'none' } } },
+        events: {
+          selection: (e) => {
+            if (e.xAxis && e.xAxis[0]) {
+              setZoomBounds({ min: e.xAxis[0].min, max: e.xAxis[0].max });
+              return false;
+            }
+            setZoomBounds(null);
+            return false;
+          },
+        },
       },
       title: { text: undefined },
       credits: { enabled: false },
@@ -301,7 +426,7 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
           : [
               {
                 min: 0,
-                max: Math.max(60, Math.ceil(config.monitorRefreshHz / 20) * 20),
+                max: Math.max(60, Math.ceil(effectiveFpsTarget / 20) * 20),
                 title: { text: undefined },
                 gridLineWidth: 1,
                 gridLineDashStyle: 'Dash',
@@ -442,12 +567,39 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
                 tooltip: { valueSuffix: ' FPS' },
               },
               {
+                id: 'fps-low01',
+                type: 'spline',
+                name: '0.1%-Low',
+                yAxis: 0,
+                lineWidth: 1.35,
+                dashStyle: 'Dot',
+                color: theme.barCrit,
+                data: [],
+                tooltip: { valueSuffix: ' FPS' },
+              },
+              {
                 id: 'frametime-ms',
                 type: 'spline',
                 name: 'Frametime',
                 yAxis: 1,
                 lineWidth: 1.35,
                 color: hexToRgba(theme.gaugeAccent, 0.78),
+                data: [],
+                tooltip: { valueSuffix: ' ms' },
+              },
+              {
+                id: 'stutter-markers',
+                type: 'scatter',
+                name: 'Ruckler',
+                yAxis: 1,
+                color: theme.barCrit,
+                marker: {
+                  symbol: 'diamond',
+                  radius: 4.5,
+                  fillColor: theme.barCrit,
+                  lineWidth: 1,
+                  lineColor: '#0c1018',
+                },
                 data: [],
                 tooltip: { valueSuffix: ' ms' },
               },
@@ -552,29 +704,37 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
       const fpsVals: number[] = [];
       if (showFps) for (const s of visibleSamples) fpsVals.push(s.fps ?? 0);
       if (showLow1) for (const s of visibleSamples) fpsVals.push(s.fpsLow1 ?? 0);
-      if (showHzLimit) fpsVals.push(config.monitorRefreshHz);
-      const maxFps = Math.max(60, Math.ceil((fpsVals.length ? Math.max(...fpsVals) + 12 : config.monitorRefreshHz) / 20) * 20);
+      if (showLow01) for (const s of visibleSamples) fpsVals.push(s.fpsLow01 ?? (s.fpsLow1 ? s.fpsLow1 * 0.84 : 0));
+      if (showHzLimit) fpsVals.push(effectiveFpsTarget);
+      const maxFps = Math.max(60, Math.ceil((fpsVals.length ? Math.max(...fpsVals) + 12 : effectiveFpsTarget) / 20) * 20);
 
       const ftVals = visibleSamples.map((s) => s.frametimeMs ?? 0).filter((v) => v > 0);
-      const maxFt = Math.max(20, Math.ceil((ftVals.length ? Math.max(...ftVals) + 4 : 33) / 10) * 10);
+      const maxFt = Math.max(20, Math.ceil((ftVals.length ? Math.max(...ftVals, ftCritMs) + 4 : Math.max(33, ftCritMs)) / 10) * 10);
 
       const yAxisFps = chart.yAxis[0];
       if (yAxisFps) {
+        const curFps = visibleSamples.length ? (visibleSamples[visibleSamples.length - 1].fps ?? 0) : 0;
+        const targetAlertCol =
+          fpsBelowTargetAlert && curFps > 0 && effectiveFpsTarget > 0 && curFps < effectiveFpsTarget
+            ? curFps / effectiveFpsTarget < 0.75
+              ? theme.barCrit
+              : theme.barWarn
+            : theme.barGood;
         const plotLines: Highcharts.YAxisPlotLinesOptions[] = showHzLimit
           ? [
               {
                 id: 'hz-limit',
-                value: config.monitorRefreshHz,
-                color: hexToRgba(theme.barGood, 0.6),
+                value: effectiveFpsTarget,
+                color: hexToRgba(targetAlertCol, 0.65),
                 dashStyle: 'Dash',
-                width: 1,
+                width: 1.2,
                 zIndex: 3,
                 label: {
-                  text: `Ziel ${config.monitorRefreshHz} Hz`,
+                  text: `FPS-Ziel ${effectiveFpsTarget}`,
                   align: 'left',
                   x: 8,
                   y: -5,
-                  style: { color: theme.barGood, fontSize: '10px', fontWeight: '600' },
+                  style: { color: targetAlertCol, fontSize: '10px', fontWeight: '600' },
                 },
               },
             ]
@@ -584,20 +744,58 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
 
       const yAxisFt = chart.yAxis[1];
       if (yAxisFt) {
-        yAxisFt.update({ min: 0, max: maxFt }, false);
+        const ftPlotLines: Highcharts.YAxisPlotLinesOptions[] =
+          showHzLimit && showFrametime
+            ? [
+                {
+                  id: 'ft-warn',
+                  value: ftWarnMs,
+                  color: hexToRgba(theme.barWarn, 0.5),
+                  dashStyle: 'ShortDash',
+                  width: 1,
+                  zIndex: 2,
+                },
+                {
+                  id: 'ft-crit',
+                  value: ftCritMs,
+                  color: hexToRgba(theme.barCrit, 0.5),
+                  dashStyle: 'ShortDash',
+                  width: 1,
+                  zIndex: 2,
+                },
+              ]
+            : [];
+        yAxisFt.update({ min: 0, max: maxFt, plotLines: ftPlotLines }, false);
       }
 
       const fpsSeries = chart.get('fps-val') as Highcharts.Series | undefined;
       const lowSeries = chart.get('fps-low1') as Highcharts.Series | undefined;
+      const low01Series = chart.get('fps-low01') as Highcharts.Series | undefined;
       const ftSeries = chart.get('frametime-ms') as Highcharts.Series | undefined;
+      const stutterSeries = chart.get('stutter-markers') as Highcharts.Series | undefined;
 
-      fpsSeries?.setData(visibleSamples.map((s) => [s.ts, Number((s.fps ?? 0).toFixed(1))]), false, false, false);
-      lowSeries?.setData(visibleSamples.map((s) => [s.ts, Number((s.fpsLow1 ?? 0).toFixed(1))]), false, false, false);
-      ftSeries?.setData(visibleSamples.map((s) => [s.ts, Number((s.frametimeMs ?? 0).toFixed(2))]), false, false, false);
+      const smoothedFps = smoothSeries(visibleSamples.map((s) => s.fps ?? 0), graphSmoothing);
+      const smoothedLow = smoothSeries(visibleSamples.map((s) => s.fpsLow1 ?? 0), graphSmoothing);
+      const smoothedLow01 = smoothSeries(
+        visibleSamples.map((s) => s.fpsLow01 ?? (s.fpsLow1 && s.fpsLow1 > 0 ? s.fpsLow1 * 0.84 : 0)),
+        graphSmoothing
+      );
+      const smoothedFt = smoothSeries(visibleSamples.map((s) => s.frametimeMs ?? 0), graphSmoothing);
+      const stuttersData = visibleSamples
+        .filter((s) => (s.frametimeMs ?? 0) >= ftCritMs)
+        .map((s) => [s.ts, Number((s.frametimeMs ?? 0).toFixed(2))]);
+
+      fpsSeries?.setData(visibleSamples.map((s, i) => [s.ts, Number(smoothedFps[i].toFixed(1))]), false, false, false);
+      lowSeries?.setData(visibleSamples.map((s, i) => [s.ts, Number(smoothedLow[i].toFixed(1))]), false, false, false);
+      low01Series?.setData(visibleSamples.map((s, i) => [s.ts, Number(smoothedLow01[i].toFixed(1))]), false, false, false);
+      ftSeries?.setData(visibleSamples.map((s, i) => [s.ts, Number(smoothedFt[i].toFixed(2))]), false, false, false);
+      stutterSeries?.setData(stuttersData, false, false, false);
 
       fpsSeries?.setVisible(showFps, false);
       lowSeries?.setVisible(showLow1, false);
+      low01Series?.setVisible(showLow01, false);
       ftSeries?.setVisible(showFrametime, false);
+      stutterSeries?.setVisible(showStutters && showFrametime, false);
     }
 
     chart.redraw(false);
@@ -611,11 +809,17 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
     showThresholds,
     showFps,
     showLow1,
+    showLow01,
     showFrametime,
+    showStutters,
     showHzLimit,
     config.tempWarnC,
     config.tempCritC,
-    config.monitorRefreshHz,
+    effectiveFpsTarget,
+    ftWarnMs,
+    ftCritMs,
+    graphSmoothing,
+    fpsBelowTargetAlert,
     theme.barGood,
     theme.barWarn,
     theme.barCrit,
@@ -623,7 +827,18 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
 
   const cpuStatus = getTempStatus(tempStats.cpu.current, config.tempWarnC, config.tempCritC, theme.barGood, theme.barWarn, theme.barCrit);
   const gpuStatus = getTempStatus(tempStats.gpu.current, config.tempWarnC, config.tempCritC, theme.barGood, theme.barWarn, theme.barCrit);
-  const fpsStatus = getFpsStatus(fpsStats.fps.current, fpsStats.low1.current, theme.barGood, theme.barWarn, theme.barCrit);
+  const fpsBelowLevel: 'none' | 'warn' | 'crit' =
+    !fpsBelowTargetAlert || fpsStats.fps.current <= 0 || effectiveFpsTarget <= 0 || fpsStats.fps.current >= effectiveFpsTarget
+      ? 'none'
+      : fpsStats.fps.current / effectiveFpsTarget < 0.75
+      ? 'crit'
+      : 'warn';
+  const fpsBelowColor =
+    fpsBelowLevel === 'crit' ? theme.barCrit : fpsBelowLevel === 'warn' ? theme.barWarn : theme.textPrimary;
+  const fpsStatus =
+    fpsBelowLevel !== 'none'
+      ? { label: 'Unter Ziel', color: fpsBelowColor }
+      : getFpsStatus(fpsStats.fps.current, fpsStats.low1.current, theme.barGood, theme.barWarn, theme.barCrit);
 
   const panelOpacity = Math.max(0.2, Math.min(1, (config.windowOpacity ?? 100) / 100));
   const bgAlpha = Math.max(0, Math.min(1, (config.bgOpacity ?? 100) / 100));
@@ -764,6 +979,33 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
               {isPaused ? 'Fortsetzen' : 'Pause'}
             </button>
 
+            {zoomBounds && (
+              <button
+                type="button"
+                onClick={() => setZoomBounds(null)}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 hover:bg-white/5"
+                style={{ borderColor: hexToRgba(theme.gaugeAccent, 0.55), color: theme.gaugeAccent }}
+                title="Zoom-Auswahl zurücksetzen"
+              >
+                <RotateCcw size={12} />
+                Zoom Reset
+              </button>
+            )}
+
+            {tab === 'fps' && (
+              <button
+                type="button"
+                onClick={handleSaveSession}
+                disabled={!fpsStats.hasActiveFps || visibleSamples.length < 2}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 hover:bg-white/5 disabled:opacity-40"
+                style={{ borderColor: theme.cardBorder, color: theme.textPrimary }}
+                title="Aktuellen Ausschnitt als Vergleichs-Session speichern"
+              >
+                <Save size={12} />
+                Merken
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleExportCsv}
@@ -888,7 +1130,7 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
                 </span>
               </div>
               <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
-                <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
+                <span className="text-2xl font-semibold" style={{ color: fpsBelowColor }}>
                   {visibleSamples.length > 0 ? `${Math.round(fpsStats.fps.current)}` : '—'}
                 </span>
                 {fpsStats.hasActiveFps && (
@@ -932,7 +1174,17 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
                 <span className="font-mono tabular-nums">ms</span>
               </div>
               <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
-                <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
+                <span
+                  className="text-2xl font-semibold"
+                  style={{
+                    color:
+                      fpsStats.ft.current >= ftCritMs
+                        ? theme.barCrit
+                        : fpsStats.ft.current >= ftWarnMs
+                        ? theme.barWarn
+                        : theme.textPrimary,
+                  }}
+                >
                   {visibleSamples.length > 0 && fpsStats.ft.current > 0 ? `${fpsStats.ft.current.toFixed(1)}` : '—'}
                 </span>
                 {fpsStats.ft.max > 0 && (
@@ -945,16 +1197,17 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
 
             <div className="px-5 py-3">
               <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.textMuted }}>
-                <span>Monitor-Limit</span>
-                <span className="font-mono tabular-nums">{config.monitorRefreshHz} Hz</span>
+                <span>FPS-Ziel</span>
+                <span className="font-mono tabular-nums">{effectiveFpsTarget} FPS</span>
               </div>
               <div className="mt-1 flex items-baseline gap-3 font-mono tabular-nums">
-                <span className="text-2xl font-semibold" style={{ color: theme.textPrimary }}>
+                <span className="text-2xl font-semibold" style={{ color: fpsBelowColor }}>
                   {visibleSamples.length > 0 && fpsStats.hasActiveFps ? `${Math.round(fpsStats.hzPct)}%` : '—'}
                 </span>
                 {fpsStats.hasActiveFps && (
-                  <span className="text-[11px]" style={{ color: theme.textMuted }}>
-                    {Math.round(fpsStats.fps.current)} / {config.monitorRefreshHz} FPS
+                  <span className="text-[11px]" style={{ color: fpsBelowLevel !== 'none' ? fpsBelowColor : theme.textMuted }}>
+                    {Math.round(fpsStats.fps.current)} / {effectiveFpsTarget} FPS
+                    {fpsBelowLevel !== 'none' ? ` (−${Math.max(1, Math.round(effectiveFpsTarget - fpsStats.fps.current))})` : ''}
                   </span>
                 )}
               </div>
@@ -979,7 +1232,9 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
               : [
                   { label: 'FPS', active: showFps, color: theme.fpsColor, toggle: () => setShowFps((v) => !v) },
                   { label: '1%-Low', active: showLow1, color: theme.barWarn, toggle: () => setShowLow1((v) => !v) },
+                  { label: '0.1%-Low', active: showLow01, color: theme.barCrit, toggle: () => setShowLow01((v) => !v) },
                   { label: 'Frametime ms', active: showFrametime, color: theme.gaugeAccent, toggle: () => setShowFrametime((v) => !v) },
+                  { label: `Ruckler (${fpsStats.stutters})`, active: showStutters, color: theme.barCrit, toggle: () => setShowStutters((v) => !v) },
                   { label: 'Ziel-Hz', active: showHzLimit, color: theme.barGood, toggle: () => setShowHzLimit((v) => !v) },
                 ]
             ).map((item) => (
@@ -1004,9 +1259,78 @@ export function TempHistoryView({ config, samples, isLive, onBack, onClear }: Te
           </div>
 
           <span className="text-[11px] font-mono tabular-nums whitespace-nowrap" style={{ color: theme.textMuted }}>
+            {zoomBounds ? 'Auswahl aktiv · ' : 'Ziehen zum Zoomen · '}
             Intervall {config.refreshMs} ms · Fenster {range === 'all' ? 'Gesamt' : `${Number(range) / 60} Min`}
           </span>
         </div>
+
+        {/* Saved FPS Session Compare Strip */}
+        {tab === 'fps' && savedSessions.length > 0 && (
+          <div
+            className="px-5 py-2 flex flex-wrap items-center justify-between gap-3 border-b shrink-0 text-[11px]"
+            style={{ borderColor: theme.cardBorder, backgroundColor: hexToRgba(theme.cardBg, Math.max(0.45, bgAlpha * 0.85)) }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-zinc-400 shrink-0">Vergleich:</span>
+              <select
+                value={compareSessionId}
+                onChange={(e) => setCompareSessionId(e.target.value)}
+                className="px-2 py-1 rounded border text-[11px] bg-zinc-950 text-zinc-100 border-zinc-700 outline-none"
+              >
+                <option value="">— keine Session —</option>
+                {savedSessions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({Math.round(s.avgFps)} FPS Ø)
+                  </option>
+                ))}
+              </select>
+              {compareSession && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteSession(compareSession.id)}
+                  className="p-1 rounded hover:bg-white/10 text-zinc-500 hover:text-zinc-200 transition-colors"
+                  title="Session löschen"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            {compareSession && fpsStats.hasActiveFps && (() => {
+              const dFps = fpsStats.fps.avg - compareSession.avgFps;
+              const dLow = fpsStats.low1.avg - compareSession.low1;
+              const dFt = fpsStats.ft.avg - compareSession.avgFt;
+              const dSt = fpsStats.stutters - compareSession.stutters;
+              return (
+                <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+                  <span>
+                    <span className="text-zinc-500">Ø FPS </span>
+                    <span style={{ color: dFps >= 0 ? theme.barGood : theme.barCrit }}>
+                      {Math.round(fpsStats.fps.avg)} vs {Math.round(compareSession.avgFps)} ({dFps >= 0 ? '+' : ''}{Math.round(dFps)})
+                    </span>
+                  </span>
+                  <span>
+                    <span className="text-zinc-500">1% </span>
+                    <span style={{ color: dLow >= 0 ? theme.barGood : theme.barCrit }}>
+                      {Math.round(fpsStats.low1.avg)} vs {Math.round(compareSession.low1)} ({dLow >= 0 ? '+' : ''}{Math.round(dLow)})
+                    </span>
+                  </span>
+                  <span>
+                    <span className="text-zinc-500">Ø FT </span>
+                    <span style={{ color: dFt <= 0 ? theme.barGood : theme.barCrit }}>
+                      {fpsStats.ft.avg.toFixed(1)} vs {compareSession.avgFt.toFixed(1)} ms
+                    </span>
+                  </span>
+                  <span>
+                    <span className="text-zinc-500">Ruckler </span>
+                    <span style={{ color: dSt <= 0 ? theme.barGood : theme.barCrit }}>
+                      {fpsStats.stutters} vs {compareSession.stutters}
+                    </span>
+                  </span>
+                </div>
+              );
+            })()}
+          </div>
+        )}
 
         {/* Main Chart Viewport + Peaks / Drops Table */}
         <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">

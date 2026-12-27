@@ -1,4 +1,4 @@
-import { FolderArchive, Gauge, Keyboard, Monitor, Thermometer } from 'lucide-react';
+import { Download, FolderArchive, Gauge, Keyboard, Thermometer } from 'lucide-react';
 import type { MonitorConfig } from '../types/monitor';
 
 interface GuideViewProps {
@@ -36,15 +36,18 @@ export function GuideView({ config, onDownloadZip, isExporting }: GuideViewProps
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="p-5 bg-[#0d1016] border border-zinc-800/90 rounded-lg space-y-2.5">
           <div className="flex items-center gap-2.5 text-zinc-100 font-semibold text-sm">
-            <Monitor size={17} className="text-sky-400" />
-            01. In 60 Sekunden zur EXE
+            <Download size={17} className="text-sky-400" />
+            01. Windows 11 Installation (1 Klick)
           </div>
           <ol className="text-xs text-zinc-400 leading-relaxed space-y-1.5 list-decimal list-inside">
-            <li>Klicke auf <span className="text-zinc-200 font-medium">ZIP herunterladen</span> und entpacke den Ordner.</li>
-            <li>Starte <span className="font-mono text-zinc-200">build.bat</span> per Doppelklick.</li>
-            <li>Das Skript erkennt automatisch <span className="text-zinc-200">CMake / Visual Studio Build Tools</span> oder <span className="text-zinc-200">MinGW-w64 (g++)</span>.</li>
-            <li>Die fertige <span className="font-mono text-zinc-200">PCMonitorStudio.exe</span> liegt direkt in <span className="font-mono text-zinc-200">build/</span>.</li>
+            <li><span className="text-zinc-200 font-medium">ZIP herunterladen</span> und entpacken.</li>
+            <li><span className="font-mono text-zinc-200">install.bat</span> doppelt anklicken (baut die EXE bei Bedarf automatisch).</li>
+            <li>Richtet <span className="text-zinc-200">Startmenü</span>, optional <span className="text-zinc-200">Desktop</span>, <span className="text-zinc-200">Autostart</span> &amp; Eintrag in <span className="text-zinc-200">Einstellungen → Apps</span> ein.</li>
+            <li>Für eine echte <span className="font-mono text-zinc-200">Setup.exe</span>: <span className="font-mono text-zinc-200">build_installer.bat</span> starten (Inno Setup 6).</li>
           </ol>
+          <p className="text-[11px] text-zinc-500 pt-1">
+            Deinstallation jederzeit über Windows 11 <span className="text-zinc-400">Apps → Installierte Apps</span> oder <span className="font-mono text-zinc-400">uninstall.bat</span>.
+          </p>
         </div>
 
         <div className="p-5 bg-[#0d1016] border border-zinc-800/90 rounded-lg space-y-2.5">
@@ -118,7 +121,7 @@ cmake --build build --config Release`}
           <div>
             <div className="text-zinc-400 font-sans mb-1">MinGW-w64 (g++):</div>
             <div className="p-3 bg-black/70 border border-zinc-800 rounded text-zinc-200 overflow-x-auto whitespace-pre">
-              {`g++ -std=c++17 -O2 -mwindows -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 src/main.cpp src/telemetry.cpp src/renderer.cpp -o PCMonitorStudio.exe -ld2d1 -ldwrite -ldwmapi -lpdh -ldxgi -liphlpapi -lws2_32 -lole32 -lwinhttp -lwinmm -luser32 -lgdi32 -ladvapi32 -lshell32 -loleaut32`}
+              {`g++ -std=c++17 -O2 -mwindows -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 src/main.cpp src/telemetry.cpp src/renderer.cpp src/settings_ui.cpp -o PCMonitorStudio.exe -ld2d1 -ldwrite -ldwmapi -lwindowscodecs -lcomdlg32 -lpdh -ldxgi -liphlpapi -lws2_32 -lole32 -lwinhttp -lwinmm -luser32 -lgdi32 -ladvapi32 -lshell32 -loleaut32`}
             </div>
           </div>
         </div>

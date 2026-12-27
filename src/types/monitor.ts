@@ -81,6 +81,14 @@ export interface MonitorConfig {
   loadCritPct: number;
   fanWarnRpm: number;
   fanCritRpm: number;
+  fpsTarget?: number;
+  frametimeWarnMs?: number;
+  frametimeCritMs?: number;
+  graphSmoothing?: number;
+  fpsBelowTargetAlert?: boolean;
+  fpsAlertDelaySec?: number;
+  fpsAlertPulse?: boolean;
+  fpsAlertSound?: boolean;
 
   // Visual styling
   barStyle: BarStyle;
@@ -174,6 +182,9 @@ export interface MonitorConfig {
   autoGameProfile?: boolean;
   autoGameThresholdPct?: number;
   fpsGamesOnly?: boolean;
+  lhmHttpEnabled?: boolean;
+  lhmHost?: string;
+  lhmPort?: number;
 
   theme: ColorTheme;
 }
@@ -194,6 +205,7 @@ export interface TempHistorySample {
   fps?: number;
   frametimeMs?: number;
   fpsLow1?: number;
+  fpsLow01?: number;
 }
 
 export interface TelemetryData {
@@ -216,6 +228,7 @@ export interface TelemetryData {
   gpuFanRpm: number;
   gpuFanPct?: number;
   gpuVramUsedMb: number;
+  gpuVramHistory?: number[];
   gpuPeakTempC: number;
   gpuTempHistory?: number[];
 
@@ -249,7 +262,77 @@ export interface TelemetryData {
   diskWriteMbs?: number;
   driveUsage: number[];
   topProcesses?: TopProcessEntry[];
+
+  // Sensor bridge diagnostics (parity with C++ TelemetrySnapshot)
+  hasLiveTempSensor?: boolean;
+  fpsSource?: string;
+  diagGpuBackend?: string;
+  diagSensorBridge?: string;
 }
+
+export type LhmDeviceKind = 'cpu' | 'gpu' | 'mb' | 'hdd' | 'ram' | 'other';
+export type LhmGroupKind =
+  | 'temperatures'
+  | 'clocks'
+  | 'voltages'
+  | 'load'
+  | 'powers'
+  | 'fans'
+  | 'data'
+  | 'controls'
+  | 'other';
+
+export interface LhmNode {
+  id?: number;
+  Text?: string;
+  Value?: string;
+  ImageURL?: string;
+  Min?: string;
+  Max?: string;
+  SensorId?: string;
+  Children?: LhmNode[];
+}
+
+export interface LhmParsedSensor {
+  id: string;
+  deviceKind: LhmDeviceKind;
+  deviceName: string;
+  group: LhmGroupKind;
+  text: string;
+  rawValue: string;
+  numericValue: number | null;
+  unit: string;
+  min?: string;
+  max?: string;
+  imageUrl?: string;
+  mappedTarget?: string;
+}
+
+export interface LhmDriveTempMatch {
+  name: string;
+  tempC: number;
+  preferred: boolean;
+}
+
+export interface LhmParseResult {
+  rootTitle: string;
+  sensors: LhmParsedSensor[];
+  matchedCount: number;
+  deviceCounts: Record<LhmDeviceKind, number>;
+  mappedTelemetry: Partial<TelemetryData>;
+  driveTemps: LhmDriveTempMatch[];
+  lhmFps: number;
+  foundAny: boolean;
+  hasLiveTempSensor: boolean;
+  diagSensorBridge: string;
+  diagGpuBackend: string;
+  fpsSource: string;
+  gpuVramTotalMb?: number;
+  gpuFanFromSensor?: boolean;
+}
+
+export type LhmConnectionStatus = 'idle' | 'connecting' | 'connected' | 'error' | 'disabled';
+export type LhmDataSource = 'none' | 'http' | 'file' | 'paste';
 
 export interface SavedProfile {
   id: string;
@@ -261,7 +344,7 @@ export interface SavedProfile {
 export interface GeneratedFile {
   path: string;
   name: string;
-  language: 'cpp' | 'cmake' | 'ini' | 'bat' | 'md' | 'rc' | 'ico';
+  language: 'cpp' | 'cmake' | 'ini' | 'bat' | 'md' | 'rc' | 'ico' | 'ps1' | 'iss';
   description: string;
   content: string;
   binaryData?: Uint8Array;
